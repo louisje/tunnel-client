@@ -20,10 +20,12 @@ evidence at their timestamps, not a continuous reachability guarantee.
 | `GET /health/{component}` | One registered component's details. |
 
 The new `/health` family is accessible only over loopback TCP or the configured
-Unix socket, even when the listener binds all interfaces. `--allow-remote-ui`
-does not widen its access. Existing probes retain their access rules. The
-detail setting chooses representation; it does not disable collection or grant
-access. Keep container and Kubernetes probes on `/healthz` and `/readyz`.
+Unix socket, even when the listener binds all interfaces. TCP requests must
+use `localhost` or a loopback IP as the HTTP host. Neither `--allow-remote-ui`
+nor `--admin-ui.public-origin` widens access to these routes. Existing probes
+retain their access rules. The detail setting controls the response format
+without disabling collection or granting access. Keep container and Kubernetes
+probes on `/healthz` and `/readyz`.
 Requests from other peers return HTTP 403 with a plain-text denial before
 method or query validation.
 
@@ -45,9 +47,16 @@ component names within a supported schema version. This permits additive
 diagnostics without requiring every reader to upgrade together.
 
 **Automation:** Use the `/health` family when you need the documented schema and
-compatibility rules above. The full client's `/api/status` and `/api/oauth`
-endpoints are admin UI and support snapshots; they do not follow this health
-schema contract.
+compatibility rules above. The full client serves `/api/status` and `/api/oauth`
+only when the [admin UI](configuration.md#embedded-web-ui) is enabled.
+These support snapshots have a separate schema.
+
+If a managed runtime’s recorded health URL is stale, the full client can
+match another local listener by a SHA-256 fingerprint of its tunnel ID, even
+with the UI off. The local-only `HEAD /.well-known/tunnel-client` response
+includes that fingerprint and, when enabled, the dashboard path. These are
+discovery hints, not proof of process ownership. Older clients require a
+matching admin status response. A healthy probe alone cannot identify a tunnel.
 
 ### Stable JSON ordering
 

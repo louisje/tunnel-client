@@ -40,10 +40,6 @@ import (
 )
 
 const (
-	pollPathFormat                        = "/v1/tunnels/%s/poll"
-	responsePathFormat                    = "/v1/tunnels/%s/response"
-	metadataPathFormat                    = "/v1/tunnels/%s"
-	managedCloudflarePathFormat           = "/v1/tunnels/%s/cloudflare/runtime"
 	maxControlPlaneErrorBodySize          = 64 * 1024
 	tunnelIntegrationSocketEnv            = "TUNNEL_INTEGRATION_TUNNEL_SERVICE_SOCKET_PATH"
 	defaultResponseRetryAttempts          = 3
@@ -123,11 +119,21 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 		return nil, errors.New("controlplane client: logger is required")
 	}
 
+	tunnelBasePath, err := runtimeconfig.NormalizeTunnelBasePath(cfg.TunnelBasePath)
+	if err != nil {
+		return nil, err
+	}
+	root := runtimeconfig.ResolveControlPlanePath(cfg.BaseURL, cfg.URLPath, "/")
+	// Both prefixes are URL-escaped. Preserve encoded separators and resolve
+	// the tunnel ID relative to the resulting directory, as one path segment.
+	base, err := root.Parse(strings.TrimSuffix(root.EscapedPath(), "/") + strings.TrimSuffix(tunnelBasePath, "/") + "/")
+	if err != nil {
+		return nil, err
+	}
 	tunnelIDSegment := url.PathEscape(cfg.TunnelID.String())
-	pollEndpoint := runtimeconfig.ResolveControlPlanePath(cfg.BaseURL, cfg.URLPath, fmt.Sprintf(pollPathFormat, tunnelIDSegment))
-	responseEndpoint := runtimeconfig.ResolveControlPlanePath(cfg.BaseURL, cfg.URLPath, fmt.Sprintf(responsePathFormat, tunnelIDSegment))
-	metadataEndpoint := runtimeconfig.ResolveControlPlanePath(cfg.BaseURL, cfg.URLPath, fmt.Sprintf(metadataPathFormat, tunnelIDSegment))
-	managedCloudflareEndpoint := runtimeconfig.ResolveControlPlanePath(cfg.BaseURL, cfg.URLPath, fmt.Sprintf(managedCloudflarePathFormat, tunnelIDSegment))
+	endpoint := func(suffix string) *url.URL {
+		return base.ResolveReference(&url.URL{Path: tunnelIDSegment + suffix})
+	}
 
 	pollTimeout := cfg.PollTimeoutOrDefault()
 	pollGuardrail := cfg.PollDeadlineGuardrailOrDefault()
@@ -153,10 +159,10 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 			Timeout:   pollDeadline,
 			Transport: secretTransport,
 		},
-		pollEndpoint:                   pollEndpoint,
-		responseEndpoint:               responseEndpoint,
-		metadataEndpoint:               metadataEndpoint,
-		managedCloudflareEndpoint:      managedCloudflareEndpoint,
+		pollEndpoint:                   endpoint("/poll"),
+		responseEndpoint:               endpoint("/response"),
+		metadataEndpoint:               endpoint(""),
+		managedCloudflareEndpoint:      endpoint("/cloudflare/runtime"),
 		logger:                         logger,
 		tunnelID:                       cfg.TunnelID,
 		userAgent:                      version.UserAgent,
@@ -177,7 +183,6 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 	if cfg.TokenProvider != nil || cfg.Residency != "" {
 		// Do not attach a fresh bearer token to an HTTP redirect. Wrong-cluster
 		// responses use the tunnel routing protocol rather than HTTP redirects.
-		stopRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client.client.CheckRedirect = stopRedirect
 		client.secretClient.CheckRedirect = stopRedirect
 	}
@@ -304,11 +309,12 @@ func isProxyIdleDisconnectError(err error) bool {
 		errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-// TunnelMetadata captures the minimal tunnel metadata needed for boot logging.
+// TunnelMetadata is the tunnel-service response to the startup metadata request.
 type TunnelMetadata struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	ID            string                              `json:"id"`
+	Name          string                              `json:"name"`
+	Description   string                              `json:"description"`
+	ClientRelease *controlplane.ClientReleaseGuidance `json:"client_release,omitempty"`
 }
 
 type APIStatusError struct {
@@ -601,6 +607,16 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 	), nil
 }
 
+func stopRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// Polls and uploads carry credentials and shard tokens. Stop before a second
+// dispatch, even on the same origin, without changing the shared metadata client.
+func (c *TunnelServiceClient) doWithoutRedirects(req *http.Request) (*http.Response, error) {
+	client := *c.client
+	client.CheckRedirect = stopRedirect
+	return client.Do(req)
+}
+
 // PostResponse acknowledges the provided request with the JSON-RPC response.
 func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.RequestID, response *types.TunnelResponse) (serviceRequestID types.TunnelServiceRequestID, returnErr error) {
 	c.deliveryHealth.Begin()
@@ -665,7 +681,7 @@ func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.
 		return "", fmt.Errorf("controlplane responder: marshal payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.responseEndpoint.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(tclog.WithoutRawHTTPLogging(ctx), http.MethodPost, c.responseEndpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("controlplane responder: build request: %w", err)
 	}
@@ -678,7 +694,7 @@ func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.
 	if !ok || shardToken == "" {
 		return "", errors.New("controlplane responder: shard token is required")
 	}
-	req.Header.Set("X-Tunnel-Shard-Token", shardToken)
+	req.Header.Set(wiretypes.ShardTokenHeader, shardToken)
 
 	var tunnelServiceRequestID types.TunnelServiceRequestID
 	ctx = tunnelctx.ContextWithRequestID(ctx, requestID.String())
@@ -690,6 +706,8 @@ func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.
 	}
 	isNotification := response.Type() == types.ResponseTypeJSONRPCNotification
 	responseBackoff := c.responseBackoff()
+	// A retry is still the same upload, even if polling moved during backoff.
+	routing := c.routing.snapshot()
 	for attempt := 1; attempt <= attempts; attempt++ {
 		attemptReq, err := cloneRequestWithBody(req)
 		if err != nil {
@@ -706,7 +724,7 @@ func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.
 
 		c.deliveryHealth.Attempt(attempt > 1)
 		finishAttemptTrace := tracing.StartUploadAttempt(ctx, attempt)
-		resp, err := c.client.Do(attemptReq)
+		resp, err := c.doWithoutRedirects(attemptReq)
 		if err != nil {
 			category, status := healthFailure(err)
 			if finishAttemptTrace != nil {
@@ -746,6 +764,11 @@ func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.
 		switch resp.StatusCode {
 		case http.StatusOK:
 			disposition = "accepted"
+			// A redirect target cannot supply routing for this endpoint.
+			if resp.Request == nil || resp.Request.Response == nil {
+				command, _ := ctx.Value(commandRoutingKey{}).(commandRouting)
+				c.routing.refreshRoutingHint(routing, resp.Header, &command)
+			}
 			_ = resp.Body.Close()
 			logger.DebugContext(ctx, "posted response to control-plane")
 			return tunnelServiceRequestID, nil
@@ -900,11 +923,7 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 		},
 	))
 
-	// Keep redirects scoped to polling and reject them before the auth transport
-	// can attach credentials or a routing token to a different destination.
-	pollClient := *c.client
-	pollClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := pollClient.Do(req)
+	resp, err := c.doWithoutRedirects(req)
 	if err != nil {
 		if writtenAt := pollWrittenAt.Load(); writtenAt != nil {
 			_, receivedHeaders := receipt.value()
@@ -917,7 +936,7 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 				err,
 			)
 		}
-		c.routing.complete(attempt, nil, false, !errors.Is(ctx.Err(), context.Canceled))
+		c.routing.recordPollFailure(attempt, nil, !errors.Is(ctx.Err(), context.Canceled))
 		return nil, "", &pollingTransportError{cause: err}
 	}
 	receivedAt, recorded := receipt.value()
@@ -935,19 +954,19 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 	}
 
 	switch resp.StatusCode {
-	case http.StatusNoContent:
-		c.routing.complete(attempt, nil, true, false)
-		return nil, tunnelServiceRequestID, nil
-	case http.StatusOK:
-		cmds, err := c.decodeCommands(ctx, resp.Body, limit, receivedAt)
+	case http.StatusOK, http.StatusNoContent:
+		var cmds []controlplane.PolledCommand
+		if resp.StatusCode == http.StatusOK {
+			cmds, err = c.decodeCommands(ctx, resp.Body, limit, receivedAt, attempt.generation)
+		}
 		if err == nil {
-			c.routing.complete(attempt, nil, true, false)
+			c.routing.refreshRoutingHint(attempt, resp.Header, nil)
 		} else if !errors.Is(ctx.Err(), context.Canceled) {
 			// An unreachable route may fail while reading the body, after headers
 			// have arrived. Malformed JSON alone does not evict a reachable route.
 			var networkErr net.Error
 			failed := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &networkErr)
-			c.routing.complete(attempt, nil, false, failed)
+			c.routing.recordPollFailure(attempt, nil, failed)
 		}
 		return cmds, tunnelServiceRequestID, err
 	default:
@@ -955,7 +974,7 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, tunnelServiceRequestID, ctx.Err()
 		}
-		c.routing.complete(attempt, correction, false, failedBody || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 && resp.StatusCode <= 599)
+		c.routing.recordPollFailure(attempt, correction, failedBody || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 && resp.StatusCode <= 599)
 		return nil, tunnelServiceRequestID, statusErr
 	}
 }
@@ -1050,7 +1069,7 @@ func pollTimeoutMilliseconds(timeout time.Duration) int64 {
 	return 1
 }
 
-func (c *TunnelServiceClient) decodeCommands(ctx context.Context, r io.Reader, limit int, polledAt time.Time) ([]controlplane.PolledCommand, error) {
+func (c *TunnelServiceClient) decodeCommands(ctx context.Context, r io.Reader, limit int, polledAt time.Time, generation uint64) ([]controlplane.PolledCommand, error) {
 	limited := limit
 	if limited <= 0 {
 		limited = 1
@@ -1087,6 +1106,7 @@ func (c *TunnelServiceClient) decodeCommands(ctx context.Context, r io.Reader, l
 
 	logger := tclog.LoggerWithContextIdentifiers(ctx, c.logger)
 	out := make([]controlplane.PolledCommand, 0, len(rawCommands))
+	routing := commandRouting{state: &c.routing, generation: generation}
 	for _, raw := range rawCommands {
 		// Peek discriminator for forward-compat.
 		var probe struct {
@@ -1114,6 +1134,7 @@ func (c *TunnelServiceClient) decodeCommands(ctx context.Context, r io.Reader, l
 				logger.WarnContext(ctx, "control-plane command dropped: invalid jsonrpc payload", slog.String(tclog.FieldRequestID, rpc.RequestID), slog.String("error", err.Error()))
 				continue
 			}
+			cmd.routing = routing
 			logPolledCommand(ctx, logger, rpc.BaseRawPolledCommand, polledAt)
 			out = append(out, cmd)
 		case wiretypes.CommandTypeOAuthDiscovery:
@@ -1127,6 +1148,7 @@ func (c *TunnelServiceClient) decodeCommands(ctx context.Context, r io.Reader, l
 				logger.WarnContext(ctx, "control-plane command dropped: invalid oauth_discovery payload", slog.String(tclog.FieldRequestID, od.RequestID), slog.String("error", err.Error()))
 				continue
 			}
+			cmd.routing = routing
 			logPolledCommand(ctx, logger, od.BaseRawPolledCommand, polledAt)
 			out = append(out, cmd)
 		case wiretypes.CommandTypeSessionTermination:
@@ -1140,6 +1162,7 @@ func (c *TunnelServiceClient) decodeCommands(ctx context.Context, r io.Reader, l
 				logger.WarnContext(ctx, "control-plane command dropped: invalid session_termination payload", slog.String(tclog.FieldRequestID, termination.RequestID), slog.String("error", err.Error()))
 				continue
 			}
+			cmd.routing = routing
 			logPolledCommand(ctx, logger, termination.BaseRawPolledCommand, polledAt)
 			out = append(out, cmd)
 		default:

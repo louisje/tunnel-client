@@ -47,7 +47,9 @@ type fileControlPlaneConfig struct {
 	Residency             *string           `yaml:"residency"`
 	BaseURL               *string           `yaml:"base_url"`
 	URLPath               *string           `yaml:"url_path"`
+	TunnelBasePath        *string           `yaml:"tunnel_base_path"`
 	TunnelID              *string           `yaml:"tunnel_id"`
+	ExitOnRequiredUpgrade *bool             `yaml:"exit_on_required_upgrade"`
 	OrganizationID        *string           `yaml:"organization_id"`
 	APIKey                *string           `yaml:"api_key"`
 	AWSIdentityProviderID *string           `yaml:"aws_identity_provider_id"`
@@ -85,6 +87,7 @@ type fileHealthConfig struct {
 // validation for every flavor. Runtime flavors accept only disabled/default
 // values; pkg/config consumes the values only for the full client.
 type fileAdminUICompat struct {
+	Enabled         *bool   `yaml:"enabled"`
 	AllowRemote     *bool   `yaml:"allow_remote"`
 	OpenBrowser     *bool   `yaml:"open_browser"`
 	LogBufferEvents *int    `yaml:"log_buffer_events"`
@@ -198,6 +201,9 @@ func loadFileConfigValues(fs *pflag.FlagSet, lookupEnv func(string) (string, boo
 	}
 
 	selectedCfg := cfg
+	if configValueOverridden(fs, lookupEnv, "control-plane.tunnel-base-path", "CONTROL_PLANE_TUNNEL_BASE_PATH") {
+		selectedCfg.ControlPlane.TunnelBasePath = nil
+	}
 	if configValueOverridden(fs, lookupEnv, "forward-request-id", "FORWARD_REQUEST_ID") {
 		selectedCfg.ForwardRequestID = yaml.Node{}
 	}
@@ -289,6 +295,9 @@ func (c fileCloudflaredConfig) configured() bool {
 }
 
 func (c fileConfig) validateRuntimeFullOnlyCompatibility() error {
+	if c.AdminUI.Enabled != nil && *c.AdminUI.Enabled {
+		return fmt.Errorf("runtime configuration rejects non-default admin_ui.enabled")
+	}
 	if c.AdminUI.AllowRemote != nil && *c.AdminUI.AllowRemote {
 		return fmt.Errorf("runtime configuration rejects non-default admin_ui.allow_remote")
 	}
@@ -376,7 +385,13 @@ func (c fileConfig) toEnv(lookupEnv func(string) (string, bool)) (map[string]str
 	if err := setResolvedString(env, "CONTROL_PLANE_URL_PATH", "control_plane.url_path", c.ControlPlane.URLPath, lookupEnv); err != nil {
 		return nil, err
 	}
+	if basePath := c.ControlPlane.TunnelBasePath; basePath != nil && strings.TrimSpace(*basePath) != "" {
+		if err := setResolvedString(env, "CONTROL_PLANE_TUNNEL_BASE_PATH", "control_plane.tunnel_base_path", basePath, lookupEnv); err != nil {
+			return nil, err
+		}
+	}
 	setString(env, "CONTROL_PLANE_TUNNEL_ID", c.ControlPlane.TunnelID)
+	setBool(env, "CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE", c.ControlPlane.ExitOnRequiredUpgrade)
 	setString(env, "CONTROL_PLANE_AWS_IDENTITY_PROVIDER_ID", c.ControlPlane.AWSIdentityProviderID)
 	setString(env, "CONTROL_PLANE_AWS_SERVICE_ACCOUNT_ID", c.ControlPlane.AWSServiceAccountID)
 	setString(env, "CONTROL_PLANE_ORGANIZATION_ID", c.ControlPlane.OrganizationID)
@@ -419,6 +434,7 @@ func (c fileConfig) toEnv(lookupEnv func(string) (string, bool)) (map[string]str
 	}
 	setString(env, "HEALTH_URL_FILE", c.Health.URLFile)
 	setBool(env, "HEALTH_SHOW_DETAILS", c.Health.ShowDetails)
+	setBool(env, "ADMIN_UI_ENABLED", c.AdminUI.Enabled)
 	setBool(env, "ALLOW_REMOTE_UI", c.AdminUI.AllowRemote)
 	setBool(env, "OPEN_WEB_UI", c.AdminUI.OpenBrowser)
 	setInt(env, "ADMIN_UI_LOG_BUFFER_EVENTS", c.AdminUI.LogBufferEvents)

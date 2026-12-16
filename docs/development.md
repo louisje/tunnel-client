@@ -39,8 +39,10 @@ make release-source-version VERSION=1.2.3
 make release-tag VERSION=1.2.3
 ```
 
-Review and commit the source stamp, matching version assertions, and any
-affected SPDX baselines before publishing. Wait for the reviewed stable-source
+For a stable release, `make release-source-version` also writes
+`pending_stable` to `tunnel_client_releases.yaml`. Commit that entry with
+the source stamp, matching version assertions, and any affected SPDX
+baselines before publishing. Wait for the reviewed stable-source
 commit to reach public `master` and pass its validation. Check its
 `pkg/version/VERSION`, then create the tag at that exact public commit. Keep the
 next development-version change unmerged until this stable commit is tagged.
@@ -103,6 +105,18 @@ and `tunnel-client help quickstart` startup commands on an arm64 macOS runner
 without uploading artifacts or creating a release. `--allow-prerelease`
 exists only for explicit test paths; stable Formula generation continues to
 reject prereleases.
+
+Sync and verify the catalog after the **Release** job publishes a stable version.
+
+```bash
+make sync-release-catalog
+make verify-release-catalog
+```
+
+Commit the updated catalog with the Homebrew Formula and checksums. Once
+public `master` contains GitHub's publication timestamp, rerun the
+**Verify published stable release catalog** job on the original tag run.
+It checks the current default branch and verifies the original tag.
 
 ### Post-release development version
 
@@ -246,7 +260,8 @@ prefers a Unix-domain socket for tunnel-client control-plane traffic when the OS
 supports it and falls back to TCP otherwise. It starts no health/admin listener
 by default; pass `--health-listen-addr 127.0.0.1:0` or
 `--health-url-file <path>` only when a test needs `/healthz`, `/readyz`,
-`/metrics`, or `/ui`. The `--backend auto|go|rust` flag defaults to `auto`, and
+or `/metrics`. Enabling this listener leaves the admin UI off by default.
+The `--backend auto|go|rust` flag defaults to `auto`, and
 `--engine-queue-backend inmem` is the supported queue setting. Public builds use
 the Go backend unless an optional Rust backend adapter is linked into the binary;
 explicit `--backend rust` fails clearly when unavailable. The Rust adapter now

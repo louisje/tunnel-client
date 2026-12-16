@@ -36,8 +36,9 @@ The canonical client endpoints are:
 | `GET` | `/v1/tunnels/{tunnel_id}/poll` | Long-poll for pending commands. |
 | `POST` | `/v1/tunnels/{tunnel_id}/response` | Return the result for one command. |
 
-Use the plural `/v1/tunnels/...` paths. Singular `/v1/tunnel/...` paths are
-compatibility aliases and are not part of the contract for new clients.
+The examples use the default `/v1/tunnels` base path. The same poll and
+response rules apply when configured for `/v2/tunnels`. Singular
+`/v1/tunnel/...` paths are compatibility aliases for older clients.
 
 Tunnel IDs are opaque identifiers. Clients accept the existing
 `tunnel_<32 lowercase letters or digits>` form and
@@ -281,6 +282,22 @@ tunnel ID for stdio bindings, including during restarts. See
 Treat tunnel IDs, request IDs, and shard tokens as opaque strings. Do not parse
 them or infer routing from their contents.
 
+## Startup release metadata
+
+The startup response to `GET /v1/tunnels/{tunnel_id}` may omit
+`client_release`. When present, `client_release.latest_stable` identifies the
+latest stable tunnel-client release. The optional `client_release.current`
+identifies the release matching the version reported by this client, when
+known. Each release has a `version` string and a `released_at` timestamp in
+RFC 3339 UTC format.
+
+The optional `client_release.upgrade` hint can be `recommended` or `required`.
+The service sends `required` for known releases older than its minimum supported
+version, currently `0.0.20`. On each startup, the client logs a warning for
+`recommended` and an error for `required`. Both allow polling by default.
+Operators can [enable exit on a required upgrade](configuration.md#startup-upgrade-policy).
+Missing or unfamiliar hints leave startup behavior unchanged.
+
 ## Managed Cloudflare runtime fetch
 
 When managed bundled-`cloudflared` mode is explicitly enabled and no static
@@ -327,6 +344,17 @@ client must not assume the requested duration is exact.
 `limit` controls only the requested poll batch size. It is not an execution
 concurrency limit; each client chooses its own bounded concurrency.
 
+Start polling without `X-Tunnel-Shard-Token`. On any `204` or successfully
+decoded `200`, a valid value of this header replaces the in-memory polling
+hint for the exact tunnel ID, endpoint and residency. Echo the opaque value
+unchanged on subsequent polls. Missing, repeated or malformed headers leave
+the cached hint unchanged. The service decides when to renew a hint.
+
+On a validated `409 wrong_cluster` correction, apply the correction and
+retry after backoff. Repeated corrections or destination failures can
+trigger tokenless bootstrap again. See [poll routing](routing-correction.md)
+for the wire exchange, validation rules and recovery limits.
+
 A `204 No Content` response means the poll completed without commands. Issue
 another poll. When a poll response arrives, record the local receipt time as
 soon as the response headers are available and before decoding the body. Use
@@ -362,7 +390,7 @@ Common command fields:
 | Field | Meaning |
 | --- | --- |
 | `request_id` | Opaque correlation ID. Echo it as `request_id` in the response body. |
-| `shard_token` | Opaque routing token. Echo it only in `X-Tunnel-Shard-Token` when posting the response. |
+| `shard_token` | Identifies the command's original owner. Echo this opaque value in `X-Tunnel-Shard-Token` on every response and notification, even if polling placement changes. Never use it to route polls. |
 | `command_type` | Discriminator for the command shape. |
 | `channel` | Logical MCP channel; defaults to `main` when absent. Echo it in the response body. |
 | `created_at` | RFC 3339 enqueue timestamp. |
@@ -481,9 +509,18 @@ Content-Type: application/json
 X-Tunnel-Shard-Token: opaque-shard-token
 ```
 
-The shard token belongs in the HTTP header only; never put it in the JSON
-body. `X-Client-Request-Id` is optional diagnostic correlation when the client
-has one.
+Keep the token out of the JSON body. Use the command's original value for
+every progress notification, completion and retry, even when another command
+refreshes routing. Never substitute a polling hint for a missing command token.
+`X-Client-Request-Id` is optional diagnostic correlation when the client has one.
+
+An HTTP `200` from `POST /response` may carry one `X-Tunnel-Shard-Token` in
+its **response headers**. Only learn a hint for a command tied to an eligible
+poll on this client. Apply the [poll hint rules](routing-correction.md) for
+subsequent polls. Ignore headers on other statuses, including `404`. A missing,
+repeated or malformed hint leaves the current route unchanged. The upload is
+still accepted and must not be retried. Older services may omit this header
+indefinitely.
 
 JSON-RPC result example:
 
@@ -766,23 +803,31 @@ process(command, deadline):
 
   # Dispatch yields zero or more notifications, then a terminal response.
   for response in dispatch_by_command_type(command):
-    POST /v1/tunnels/{tunnel_id}/response
+    generation = routing.snapshot_generation()  # shared across retries
+    upload = POST /v1/tunnels/{tunnel_id}/response
       header X-Tunnel-Shard-Token = command.shard_token
       body.request_id = command.request_id
       body.channel = command.channel
       body.resp_* = response
+    if upload.status == 200:
+      routing.refresh_routing_hint(generation, upload.headers, command.poll_generation)
 
 loop:
+  generation, polling_token = routing.snapshot()
   poll = GET /v1/tunnels/{tunnel_id}/poll?limit=25&timeout_ms=15000
+    header X-Tunnel-Shard-Token = polling_token if present
   poll_received_at = monotonic_now()  # immediately when response headers arrive
 
-  if poll.status == 204:
+  if poll.status == 204 or (poll.status == 200 and decode_succeeded(poll)):
+    routing.refresh_routing_hint(generation, poll.headers, none)
+  else:
+    handle_control_plane_error(poll)  # includes correction, recovery and backoff
     continue
-  if poll.status != 200:
-    handle_control_plane_error(poll)
+  if poll.status == 204:
     continue
 
   for command in poll.body.commands:
+    command.poll_generation = generation
     deadline = none
     timeout = parse_optional_response_timeout(command.response_timeout)
     if timeout is valid:

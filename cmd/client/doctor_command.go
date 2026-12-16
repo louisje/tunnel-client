@@ -218,7 +218,7 @@ func runDoctor(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) doctorR
 
 	healthResult := doctorHealthListenerCheck(cfg.Health)
 	checks = append(checks, healthResult.Check)
-	checks = append(checks, doctorUICheck(cfg.Health, healthResult.Check.Status))
+	checks = append(checks, doctorUICheck(cfg, healthResult.Check.Status))
 	checks = append(checks, doctorCodexCheck(lookupEnv))
 	return finalizeDoctorReport(checks, source)
 }
@@ -521,7 +521,7 @@ func doctorHealthListenerCheck(cfg config.HealthConfig) doctorHealthListenerResu
 					ID:      "health_listener",
 					Status:  doctorStatusFail,
 					Summary: err.Error(),
-					Why:     "tunnel-client must bind the local health/admin listener before it can serve /healthz, /readyz, or /ui.",
+					Why:     "tunnel-client must bind the health listener before it can serve /healthz and /readyz.",
 					Evidence: []string{
 						cfg.UnixSocket,
 						err.Error(),
@@ -540,7 +540,7 @@ func doctorHealthListenerCheck(cfg config.HealthConfig) doctorHealthListenerResu
 					ID:      "health_listener",
 					Status:  doctorStatusFail,
 					Summary: err.Error(),
-					Why:     "tunnel-client must bind the local health/admin listener before it can serve /healthz, /readyz, or /ui.",
+					Why:     "tunnel-client must bind the health listener before it can serve /healthz and /readyz.",
 					Evidence: []string{
 						cfg.UnixSocket,
 						err.Error(),
@@ -571,7 +571,7 @@ func doctorHealthListenerCheck(cfg config.HealthConfig) doctorHealthListenerResu
 				ID:      "health_listener",
 				Status:  doctorStatusFail,
 				Summary: err.Error(),
-				Why:     "tunnel-client must bind the local health/admin listener before it can serve /healthz, /readyz, or /ui.",
+				Why:     "tunnel-client must bind the health listener before it can serve /healthz and /readyz.",
 				Evidence: []string{
 					listenAddr,
 					err.Error(),
@@ -592,7 +592,7 @@ func doctorHealthListenerCheck(cfg config.HealthConfig) doctorHealthListenerResu
 				Status:  doctorStatusPass,
 				Summary: "ephemeral bind ok on " + doctorBaseURL(actualAddr),
 				Next: []string{
-					"inspect startup summary or HEALTH_URL_FILE for the final /ui URL",
+					"inspect the startup summary or HEALTH_URL_FILE for the health base URL",
 				},
 			},
 		}
@@ -606,7 +606,14 @@ func doctorHealthListenerCheck(cfg config.HealthConfig) doctorHealthListenerResu
 	}
 }
 
-func doctorUICheck(cfg config.HealthConfig, healthStatus doctorStatus) doctorCheck {
+func doctorUICheck(cfg *config.Config, healthStatus doctorStatus) doctorCheck {
+	if !cfg.AdminUI.Enabled {
+		return doctorCheck{
+			ID:      "ui",
+			Status:  doctorStatusSkip,
+			Summary: "admin UI disabled (enable with --admin-ui.enabled)",
+		}
+	}
 	if healthStatus != doctorStatusPass {
 		return doctorCheck{
 			ID:      "ui",
@@ -614,25 +621,25 @@ func doctorUICheck(cfg config.HealthConfig, healthStatus doctorStatus) doctorChe
 			Summary: "blocked by health listener check",
 		}
 	}
-	if cfg.UnixSocket != "" {
+	if cfg.Health.UnixSocket != "" {
 		return doctorCheck{
 			ID:      "ui",
 			Status:  doctorStatusPass,
-			Summary: "inspect startup summary or HEALTH_URL_FILE for the Unix-socket admin URL",
+			Summary: "see the startup summary for the Unix-socket admin URL",
 		}
 	}
-	listenAddr := cfg.ListenAddr
+	listenAddr := cfg.Health.ListenAddr
 	if _, port, err := net.SplitHostPort(listenAddr); err == nil && port == "0" {
 		return doctorCheck{
 			ID:      "ui",
 			Status:  doctorStatusPass,
-			Summary: "ephemeral port; inspect startup summary or HEALTH_URL_FILE for the final /ui URL",
+			Summary: "ephemeral port, see the startup summary for the UI URL",
 		}
 	}
 	return doctorCheck{
 		ID:      "ui",
 		Status:  doctorStatusPass,
-		Summary: doctorBaseURL(listenAddr) + "/ui",
+		Summary: doctorBaseURL(listenAddr) + cfg.AdminUI.BasePath + "/ui",
 	}
 }
 

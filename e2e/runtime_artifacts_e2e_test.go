@@ -1107,6 +1107,7 @@ func startRuntimeArtifactWithEnv(t *testing.T, binary string, overrides map[stri
 func runtimeArtifactEnvironment(overrides map[string]string) []string {
 	blocked := map[string]struct{}{
 		"ADMIN_UI_BASE_PATH":                     {},
+		"ADMIN_UI_ENABLED":                       {},
 		"ADMIN_UI_LOG_BUFFER_EVENTS":             {},
 		"ADMIN_UI_PUBLIC_ORIGIN":                 {},
 		"ALLOW_REMOTE_UI":                        {},
@@ -1115,6 +1116,7 @@ func runtimeArtifactEnvironment(overrides map[string]string) []string {
 		"CLOUDFLARED_READY_TIMEOUT":              {},
 		"CLOUDFLARED_TUNNEL_TOKEN":               {},
 		"CONTROL_PLANE_API_KEY":                  {},
+		"CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE": {},
 		"HARPOON_CAPTURE_PAYLOADS":               {},
 		"LOG_FILE":                               {},
 		"LOG_FORMAT":                             {},

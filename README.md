@@ -19,7 +19,7 @@ Use it when:
 - Security will not approve a new inbound firewall rule or public endpoint for
   the MCP server.
 - You want an operator-visible daemon with `/healthz`, `/readyz`, `/metrics`,
-  and `/ui` before a connector or API call depends on it.
+  and an optional dashboard at `/ui` before a connector or API call depends on it.
 
 If you searched for "secure MCP tunnel", "MCP tunnel ChatGPT", "connect local
 MCP server to ChatGPT", "connect local MCP server to Codex", "localhost to
@@ -48,8 +48,9 @@ then read the onboarding guide below.
   common [`X-Tunnel-Client-Capabilities` header](docs/protocol.md#tunnel-client-capabilities).
 - **Upgrading for server-directed polling placement?** Read the
   [routing correction and activation notes](docs/routing-correction.md).
-  Supporting clients work with existing services immediately; corrections are
-  enabled separately after client release. No configuration change is needed.
+  Successful polls and response uploads can refresh the polling hint.
+  Uploads always use the original command token. Services can omit the hint.
+  Corrections are enabled separately. No configuration change is needed.
 - **Using MCP timing or distributed tracing?** Read the
   [timing release and rollback guidance](docs/configuration.md#response-timing-compatibility).
   Trace forwarding is disabled by default; opt in with
@@ -131,6 +132,13 @@ return client.Run(ctx)
 The runnable [Go SDK example](examples/go-sdk-inmemory) registers an `echo`
 tool and connects it to the OpenAI Tunnel control plane.
 
+If your gateway serves tunnel runtime requests under a custom path, set
+`--control-plane.tunnel-base-path=/custom/tunnels` or set `Config.TunnelBasePath`
+in the Go SDK. The default is `/v1/tunnels`. To send an extra header on runtime
+requests, pass `--control-plane.extra-headers "X-Example-Header: example"` or
+set `Config.ControlPlaneExtraHeaders` in the SDK.
+[Configuration reference](docs/configuration.md#other-control-plane-settings)
+
 ## Documentation Map
 
 - **Public Secure MCP Tunnel guide**:
@@ -155,6 +163,26 @@ tool and connects it to the OpenAI Tunnel control plane.
 - **In-memory Go SDK example**:
   [`examples/go-sdk-inmemory`](examples/go-sdk-inmemory)
 - **Roadmap / design notes**: [`docs/roadmap.md`](docs/roadmap.md)
+
+## Upgrading local health and Harpoon clients
+
+Before upgrading, check the URLs used for `/health`, `/health/*` and the
+optional `/harpoon/mcp` transport. A DNS alias that resolves to loopback will
+receive HTTP 403 if the request still carries that alias in its `Host` header.
+The UI settings `admin_ui.public_origin` and `--allow-remote-ui` do not apply
+to these routes.
+
+1. While the current version is running, switch local callers to the bound
+   loopback address or `localhost`. Keep the port and path. For example, use
+   `http://127.0.0.1:8080/health/mcp` with the default listener. Existing
+   Unix socket clients can keep their socket paths.
+2. If a trusted local proxy must retain the alias for its clients, validate
+   the incoming host and restrict access at the proxy. Set the upstream
+   `Host` to the loopback listener address and port.
+3. Verify component health and your normal Harpoon MCP connection before
+   upgrading, then repeat those checks on one upgraded instance before rolling
+   out to the rest. A successful `/healthz`, `/readyz` or `/metrics` probe
+   alone cannot confirm this migration because those probes accept other hosts.
 
 ## Install with Homebrew
 
@@ -182,6 +210,8 @@ If your shell does not load them automatically, follow
 [Homebrew's shell completion setup](https://docs.brew.sh/Shell-Completion).
 For Docker, Kubernetes, or VM deployments, see
 [`docs/deployment/overview.md`](docs/deployment/overview.md).
+
+Release maintainers update the Formula and [stable release catalog](#stable-release-catalog) together.
 
 To generate the shareable guide output locally:
 
@@ -427,6 +457,30 @@ scanner:
 That command proves the checkout's three baseline documents match
 `compliance/sbom-baseline-manifest.json` and parse as SPDX 2.3. It does not
 prove that any release archive contains those bytes.
+
+### Stable release catalog
+
+The [release catalog](tunnel_client_releases.yaml) records GitHub's designated
+latest stable version and the UTC publication time of every stable version.
+
+1. Run `make release-source-version VERSION=1.2.3` and commit the generated
+   `pending_stable` entry with the source version and matching assertions.
+   `make release-tag VERSION=1.2.3` checks the stamp and prints the tag to
+   use. Tag the reviewed public commit. The workflow rejects moved tags and
+   checks the staged version and published history before building assets.
+2. Once the **Release** job publishes the stable GitHub Release, run
+   `make sync-release-catalog`, then `make verify-release-catalog`. These
+   commands use `gh` to read GitHub's latest release and every page of release
+   history. The generated YAML replaces the pending entry with GitHub's
+   `published_at`. Land it with the stable Formula handoff.
+3. The final **Verify published stable release catalog** job reads public
+   `master` and checks the tag and dates against GitHub. If the catalog
+   handoff is still in review, the job fails. When the change reaches
+   `master`, choose **Re-run failed jobs** on the tag run to finish the check.
+
+Development and RC tags preserve stable history and skip the final job.
+See the [release guide](docs/development.md#releases) for release notes,
+artifacts, and the development-version reset.
 
 ### Validate a downloaded release
 
@@ -758,6 +812,10 @@ plugin installed by `tunnel-client codex plugin install`.
 - The client **long-polls** the OpenAI tunnel control plane over HTTPS:
   - `GET /v1/tunnels/{tunnel_id}/poll`
   - `POST /v1/tunnels/{tunnel_id}/response`
+- Configure gateways to serve both endpoints directly. The client rejects
+  redirects for polls, progress notifications and final responses, even
+  when the destination is on the same host. If your gateway redirects uploads,
+  [migrate the gateway before upgrading](docs/routing-correction.md#upgrading-a-gateway-that-redirects-uploads).
 - Older tunnel-client releases may still use the singular `/v1/tunnel/...`
   aliases. Tunnel-service keeps those aliases during migration; removing them,
   if ever desired, is a separate later cleanup after telemetry shows no
@@ -767,14 +825,16 @@ plugin installed by `tunnel-client codex plugin install`.
   `X-Tunnel-Client-Version` headers for service-side logs and metrics. Each
   process also generates a new opaque `client_instance_id`, sends it as
   `X-Tunnel-Client-Instance-Id`, and includes it in structured logs and the
-  local admin UI for request correlation.
+  optional admin UI for request correlation.
 - Control-plane HTTPS requests can present a separate client certificate/key
   pair using `--control-plane.client-cert` and `--control-plane.client-key`
   (or `CONTROL_PLANE_CLIENT_CERT` / `CONTROL_PLANE_CLIENT_KEY`). When those are
   configured with the default `https://api.openai.com` host, the client
   automatically uses `https://mtls.api.openai.com` for control-plane calls.
-- On startup, it fetches tunnel metadata for operator visibility:
-  - `GET /v1/tunnels/{tunnel_id}`
+- On startup, `GET /v1/tunnels/{tunnel_id}` provides release guidance.
+  Recommended upgrades log a warning and required upgrades log an error. To
+  stop before polling on a required upgrade, enable the
+  [startup upgrade policy](docs/configuration.md#startup-upgrade-policy).
 - The `tunnel-client process started` log confirms process startup. Check
   `/readyz` for readiness and `/health/control-plane` for observed polling.
   Optional all-404 OAuth metadata discovery logs at INFO and reports
@@ -806,10 +866,16 @@ plugin installed by `tunnel-client codex plugin install`.
   replicas only when they use the same tunnel ID and control-plane runtime API
   key; the startup-only digest is a comparison aid, not convergence
   enforcement.
-- For sidecar deployments whose local MCP listener may bind after
-  `tunnel-client` starts, the optional `MCP_STARTUP_WAIT_TIMEOUT` gate delays
-  the first control-plane poll and OAuth discovery until the main MCP listener
-  is reachable.
+- For sidecar or Docker Swarm deployments whose MCP hostname or listener may
+  become available after `tunnel-client` starts, the optional
+  `MCP_STARTUP_WAIT_TIMEOUT` gate delays the first control-plane poll and
+  OAuth discovery while the main MCP probe retries DNS not-found, connection
+  refusal, a missing Unix socket, or HTTP `429`/`5xx`. The gate releases when
+  the probe settles, including on expiry. Expiry leaves readiness non-ready
+  and does not exit the process; restart the client after the server becomes
+  available if that window has expired. See [startup listener
+  wait](docs/configuration.md#mcp-server) for polling gates and the unchanged
+  default behavior.
 - For OAuth auth-server handling, `authorization_servers[0]` from PRMD is the
   only source of truth and metadata fetch target.
 - OAuth discovery trusts the configured MCP origin by default. Before upgrading
@@ -828,12 +894,18 @@ plugin installed by `tunnel-client codex plugin install`.
 - Metadata is accepted even when `issuer` differs from
   `authorization_servers[0]` (external IdP issuer URLs are supported), with
   mismatch diagnostics preserved in logs/state.
-- It exposes an **admin/health server** (`/healthz`, `/readyz`, `/metrics`) and
-  a lightweight **admin UI** (`/ui`) for operational status.
+- `tunnel-client run` serves health checks and metrics by default. The
+  [admin UI](docs/configuration.md#embedded-web-ui) and its APIs are off by
+  default. If you use the dashboard, log export, or a UI reverse proxy, add
+  `--admin-ui.enabled` to your run command or set `ADMIN_UI_ENABLED=true`.
+  Open `http://127.0.0.1:8080/ui` with the default listener. To have the
+  client open the browser for you, use `--open-web-ui` instead.
 - The admin UI supports a generic reverse-proxy path prefix. Prefix-stripping
   proxies need no base-path setting; prefix-preserving proxies use
-  `--admin-ui.base-path`. An explicit `--admin-ui.public-origin` can allow the
-  browser's origin for guarded actions through a reverse proxy. See
+  `--admin-ui.base-path`. By default, loopback TCP requests must use
+  `localhost` or a loopback IP as the HTTP host. Before upgrading a local
+  proxy that preserves a public host, set `--admin-ui.public-origin` to the
+  exact browser origin. This also allows browser writes from that origin. See
   [reverse proxy paths](docs/configuration.md#reverse-proxy-paths) for mount
   URLs, security boundaries, and configuration examples.
 - Local `GET /health?details=true`, `GET /health/mcp`, and `GET /health/oauth`

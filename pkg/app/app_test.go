@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,6 +15,35 @@ import (
 	"github.com/openai/tunnel-client/pkg/runtimeapp"
 	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 )
+
+func TestRuntimeDiscoveryIsLocalOnly(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	registerLocalDiscovery(mux, &config.Config{
+		AdminUI:      config.AdminUIConfig{Enabled: true, BasePath: "/tools/tunnel", AllowRemote: true},
+		ControlPlane: config.ControlPlaneConfig{TunnelID: "tunnel_123"},
+	})
+	for _, tc := range []struct {
+		peer, host string
+		wantStatus int
+		wantPath   string
+	}{
+		{"127.0.0.1:1234", "localhost", http.StatusNoContent, "/tools/tunnel/ui"},
+		{"127.0.0.1:1234", "other.example", http.StatusForbidden, ""},
+		{"192.0.2.1:1234", "localhost", http.StatusForbidden, ""},
+	} {
+		req := httptest.NewRequest(http.MethodHead, "http://"+tc.host+config.LocalDiscoveryPath, nil)
+		req.RemoteAddr = tc.peer
+		resp := httptest.NewRecorder()
+		mux.ServeHTTP(resp, req)
+		if tc.wantStatus == http.StatusForbidden && resp.Header().Get(config.TunnelFingerprintHeader) != "" {
+			t.Fatal("denied discovery returned a fingerprint")
+		}
+		if got := resp.Header().Get("Content-Location"); resp.Code != tc.wantStatus || got != tc.wantPath {
+			t.Errorf("peer %q Host %q got %d %q, want %d %q", tc.peer, tc.host, resp.Code, got, tc.wantStatus, tc.wantPath)
+		}
+	}
+}
 
 func TestCloudflaredStartTimeoutIncludesManagedRuntimeFetchBudget(t *testing.T) {
 	t.Parallel()
@@ -32,6 +63,10 @@ func TestCloudflaredStartTimeoutIncludesManagedRuntimeFetchBudget(t *testing.T) 
 	want := fx.DefaultTimeout + 7*time.Second + 3*time.Second
 	if got != want {
 		t.Fatalf("expected managed startup timeout %s, got %s", want, got)
+	}
+	cfg.ControlPlane.ExitOnRequiredUpgrade = true
+	if got := cloudflaredStartTimeout(cfg); got != want+2*time.Second {
+		t.Fatalf("expected a capped upgrade check in addition to the full managed-token budget, got %s", got)
 	}
 }
 
@@ -108,5 +143,43 @@ func TestCloudflaredStartTimeoutSkipsFetchBudgetForStaticToken(t *testing.T) {
 	want := fx.DefaultTimeout + 7*time.Second
 	if got != want {
 		t.Fatalf("expected static-token startup timeout %s, got %s", want, got)
+	}
+	cfg.ControlPlane.ExitOnRequiredUpgrade = true
+	if got := cloudflaredStartTimeout(cfg); got != want+2*time.Second {
+		t.Fatalf("expected only the capped upgrade-check allowance for a static token, got %s", got)
+	}
+}
+
+func TestRuntimeUpgradeCheckStartupTimeout(t *testing.T) {
+	cfg, err := runtimeconfig.Load([]string{
+		"--control-plane.tunnel-id=tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "--mcp.command=echo",
+	}, runtimeconfig.FlavorRuntime, func(key string) (string, bool) {
+		if key == "CONTROL_PLANE_API_KEY" {
+			return "test-key", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ControlPlane.PollTimeout = 2 * time.Second
+	cfg.ControlPlane.PollDeadlineGuardrail = time.Second
+	for _, tc := range []struct {
+		enforce bool
+		want    time.Duration
+	}{
+		{false, fx.DefaultTimeout},
+		{true, fx.DefaultTimeout + 2*time.Second},
+	} {
+		cfg.ControlPlane.ExitOnRequiredUpgrade = tc.enforce
+		provider := sdkmetric.NewMeterProvider()
+		t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+		app := runtimeapp.New(cfg, fx.NopLogger, fx.Replace(provider))
+		if err := app.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if got := app.StartTimeout(); got != tc.want {
+			t.Errorf("enforce=%t: got startup timeout %s, want %s", tc.enforce, got, tc.want)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,6 +120,143 @@ func TestRoutingCorrectionRealClientSequences(t *testing.T) {
 	}
 }
 
+func TestPollShardTokenReuse(t *testing.T) {
+	t.Parallel()
+	const placement = "opaque.placement/+=="
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var firstPoll sync.Once
+			h := runSimpleToolScenarioWithHarnessOptions(t, nil, []mocktunnelservice.Option{
+				mocktunnelservice.WithSessionHeaderPropagation(),
+				mocktunnelservice.WithInitializationPhaseCommands(),
+				mocktunnelservice.WithPollHandler(func(w http.ResponseWriter, _ *http.Request) bool {
+					handled := false
+					firstPoll.Do(func() {
+						w.Header().Set(wiretypes.ShardTokenHeader, placement)
+						if status == http.StatusNoContent {
+							w.WriteHeader(status)
+							handled = true
+						}
+						// For 200, let the mock deliver the first queued command.
+					})
+					return handled
+				}),
+			})
+
+			polls := 0
+			for _, req := range h.ControlPlane.ReceivedHTTPRequests() {
+				if !strings.HasSuffix(req.Path, "/poll") {
+					continue
+				}
+				tokens := req.Headers.Values(wiretypes.ShardTokenHeader)
+				if polls == 0 {
+					require.Empty(t, tokens)
+				} else {
+					require.Equal(t, []string{placement}, tokens, "poll %d", polls+1)
+				}
+				polls++
+			}
+			require.GreaterOrEqual(t, polls, 3, "exercise reuse across multiple polls")
+		})
+	}
+}
+
+func TestPollShardTokenRefresh(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	const a, b, c = "poll-A", "a-b.c_d.E0", "poll-C"
+	const newest = "poll-newest"
+	pollStarted := make(chan struct{})
+	releasePoll := make(chan struct{})
+	var polls atomic.Int32
+
+	h := harnesspkg.NewHarness(t,
+		harnesspkg.WithScenarioTimeout(20*time.Second),
+		harnesspkg.WithControlPlaneOptions(
+			mocktunnelservice.WithPollHandler(func(w http.ResponseWriter, r *http.Request) bool {
+				switch polls.Add(1) {
+				case 1:
+					w.Header().Set(wiretypes.ShardTokenHeader, a)
+				case 2:
+					w.Header().Set(wiretypes.ShardTokenHeader, b)
+				case 3:
+					w.Header().Set(wiretypes.ShardTokenHeader, c)
+					return false // Deliver the queued command in the 200 response.
+				case 4:
+					// A success without a hint must retain C.
+				case 5:
+					close(pollStarted)
+					select {
+					case <-releasePoll:
+						w.Header().Set(wiretypes.ShardTokenHeader, "poll-delayed")
+					case <-r.Context().Done():
+						return true
+					}
+				case 6:
+					w.Header().Set(wiretypes.ShardTokenHeader, newest)
+				default:
+					<-r.Context().Done()
+					return true
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return true
+			}),
+			mocktunnelservice.WithCommandResponses(mocktunnelservice.CommandResponse{
+				Command: json.RawMessage(`{
+					"command_type":"jsonrpc","request_id":"cmd","shard_token":"command-D",
+					"created_at":"2026-01-01T00:00:00Z",
+					"headers":{"Accept":["application/json, text/event-stream"]},
+					"jsonrpc":{"jsonrpc":"2.0","id":"echo","method":"tools/call","params":{"name":"echo","arguments":{}}}
+				}`),
+				ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: "cmd"}, {RequestID: "cmd"}},
+			}),
+		),
+		harnesspkg.WithMCPOptions(mockmcpserver.WithStatelessHTTP(), mockmcpserver.WithCalls(mockmcpserver.Call{
+			Tool: "echo",
+			DynamicResult: func(json.RawMessage) (json.RawMessage, error) {
+				select {
+				case <-pollStarted:
+					return json.RawMessage(`{"message":"done"}`), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			},
+			Progress: []mockmcpserver.ProgressUpdate{{Percentage: 1, Message: "completed"}},
+		})),
+		harnesspkg.WithBeforeClientStop(func(h *harnesspkg.Harness) {
+			// Both uploads have completed. Finish poll 6 before the ordinary poll 5.
+			_, _, err := h.PrimaryClient().Fetcher.Poll(ctx, 1)
+			require.NoError(t, err)
+			close(releasePoll)
+			require.NoError(t, h.ControlPlane.WaitForHTTPRequests(ctx, 7, func(req mocktunnelservice.IncomingHTTPRequest) bool {
+				return strings.HasSuffix(req.Path, "/poll")
+			}))
+		}),
+	)
+	h.ExecuteScenarious(t)
+
+	responses := h.ControlPlane.ReceivedResponses(mocktunnelservice.ResponseMatchAll)
+	require.Len(t, responses, 2)
+	require.Equal(t, string(wiretypes.ResponsePayloadJSONRPCNotify), responses[0].ResponseType)
+	require.Contains(t, string(responses[0].JSONResponse), "notifications/progress")
+	require.Equal(t, string(wiretypes.ResponsePayloadJSONRPC), responses[1].ResponseType)
+	require.Contains(t, string(responses[1].JSONResponse), "done")
+
+	var pollTokens [][]string
+	for _, req := range h.ControlPlane.ReceivedHTTPRequests() {
+		switch {
+		case strings.HasSuffix(req.Path, "/poll"):
+			pollTokens = append(pollTokens, req.Headers.Values(wiretypes.ShardTokenHeader))
+		case strings.HasSuffix(req.Path, "/response"):
+			require.Equal(t, []string{"command-D"}, req.Headers.Values(wiretypes.ShardTokenHeader))
+		}
+	}
+	require.Equal(t, [][]string{nil, {a}, {b}, {c}, {c}, {c}, {newest}}, pollTokens)
+}
+
 func TestRoutingCorrectionPreservesInFlightCommandToken(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -135,7 +273,9 @@ func TestRoutingCorrectionPreservesInFlightCommandToken(t *testing.T) {
 			mocktunnelservice.WithPollHandler(func(w http.ResponseWriter, r *http.Request) bool {
 				switch r.Header.Get(wiretypes.ShardTokenHeader) {
 				case "":
-					return writeFakeRoutingCorrection(w, r, "placement-a", 42)
+					w.Header().Set(wiretypes.ShardTokenHeader, "placement-a")
+					w.WriteHeader(http.StatusNoContent)
+					return true
 				case "placement-a":
 					select {
 					case <-toolStarted:

@@ -14,11 +14,15 @@ concurrency:
 
 jobs:
   merge-test-publish:
+    if: github.repository == 'louisje/tunnel-client' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Test release state transitions
+        run: bash scripts/fork-release-state_test.sh
 
       - name: Resolve upstream stable release
         id: upstream
@@ -32,29 +36,23 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse 'FETCH_HEAD^{commit}')" >> "$GITHUB_OUTPUT"
 
-      - name: Check published version and ancestry
+      - name: Check merge and publication state
         id: state
         env:
           TAG: ${{ steps.upstream.outputs.tag }}
           UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git fetch origin master
           git switch master
           git reset --hard origin/master
-          if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
-            if [[ "$(tr -d '\r\n' < pkg/version/VERSION)" == "${TAG#v}" ]]; then
-              echo "needed=false" >> "$GITHUB_OUTPUT"
-              echo "Fork already contains upstream $TAG at the correct version."
-              exit 0
-            fi
-            echo "::error::Upstream $TAG is merged but VERSION disagrees; investigate before publishing."
-            exit 1
-          fi
-          echo "needed=true" >> "$GITHUB_OUTPUT"
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          drafts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft or .prerelease) | .tag_name')"
+          bash scripts/fork-release-state.sh "$TAG" "$UPSTREAM_SHA" "$releases" "$drafts" >> "$GITHUB_OUTPUT"
 
       - name: Merge upstream into candidate
-        if: steps.state.outputs.needed == 'true'
+        if: steps.state.outputs.merge == 'true'
         env:
           TAG: ${{ steps.upstream.outputs.tag }}
           UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
@@ -75,14 +73,20 @@ jobs:
             git commit -m "Align version after merging upstream $TAG"
           fi
 
+      - name: Restore pinned release source
+        if: steps.state.outputs.publish == 'true' && steps.state.outputs.merge == 'false' && steps.state.outputs.source != ''
+        env:
+          SOURCE_SHA: ${{ steps.state.outputs.source }}
+        run: git checkout --detach "$SOURCE_SHA"
+
       - uses: actions/setup-go@v5
-        if: steps.state.outputs.needed == 'true'
+        if: steps.state.outputs.publish == 'true'
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Test merged candidate
-        if: steps.state.outputs.needed == 'true'
+        if: steps.state.outputs.publish == 'true'
         run: |
           set -euo pipefail
           go test ./...
@@ -91,17 +95,13 @@ jobs:
               go build -trimpath -buildvcs=false -o /tmp/tunnel-client-build ./cmd/client
           done
 
-      - name: Publish merged source to master
-        if: steps.state.outputs.needed == 'true'
+      - name: Select verified source
+        if: steps.state.outputs.publish == 'true'
         id: source
-        run: |
-          set -euo pipefail
-          # Never force-push; reject a concurrent change to master.
-          git push origin HEAD:refs/heads/master
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Build release archives from verified source
-        if: steps.state.outputs.needed == 'true'
+        if: steps.state.outputs.publish == 'true'
         env:
           TAG: ${{ steps.upstream.outputs.tag }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
@@ -122,24 +122,28 @@ jobs:
             rm -rf "$stage"
           done
 
+      - name: Publish merged source to master
+        if: steps.state.outputs.merge == 'true'
+        run: git push origin HEAD:refs/heads/master
+
       - name: Tag and publish verified merge
-        if: steps.state.outputs.needed == 'true'
+        if: steps.state.outputs.publish == 'true'
         env:
           TAG: ${{ steps.upstream.outputs.tag }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || true
-          if git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-            current="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          remote_tag="$(git ls-remote --refs origin "refs/tags/$TAG")"
+          if [[ -n "$remote_tag" ]]; then
+            git fetch --no-tags origin "refs/tags/$TAG"
+            current="$(git rev-parse 'FETCH_HEAD^{commit}')"
             if [[ "$current" != "$SOURCE_SHA" ]]; then
               echo "::error::Existing fork tag $TAG points to $current; refusing to rewrite history."
               exit 1
             fi
           else
-            git tag "$TAG" "$SOURCE_SHA"
-            git push origin "refs/tags/$TAG"
+            git push origin "$SOURCE_SHA:refs/tags/$TAG"
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::Fork release $TAG already exists; refusing to silently replace assets."

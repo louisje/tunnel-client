@@ -2,6 +2,7 @@ package internal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1645,6 +1647,84 @@ func TestTunnelServiceClientPostResponsePropagatesShardToken(t *testing.T) {
 	assert.Equal(t, shardToken, seenShardToken, "expected X-Tunnel-Shard-Token header to propagate")
 }
 
+func TestPostResponseRoutingCompatibility(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"/v1/tunnels", "/v2/tunnels"} {
+		for _, tc := range []struct {
+			name, command, initial, progress, final string
+		}{
+			{"legacy", "old/+=", "", "", ""},
+			{"poll-only", "other.+/=", "first~", "", ""},
+			{"refresh", strings.Repeat("x", wiretypes.MaxRoutingTokenBytes+1), "first~", "next/+=", "last.!"},
+		} {
+			t.Run(tc.name+base, func(t *testing.T) {
+				t.Parallel()
+				steps := []struct {
+					method, path, sent, hint string
+					payload                  wiretypes.ResponsePayloadType
+				}{
+					{"GET", "/poll", "", tc.initial, ""},
+					{"POST", "/response", tc.command, tc.progress, wiretypes.ResponsePayloadJSONRPCNotify},
+					{"GET", "/poll", cmp.Or(tc.progress, tc.initial), tc.progress, ""},
+					{"POST", "/response", tc.command, tc.final, wiretypes.ResponsePayloadJSONRPC},
+					{"GET", "/poll", cmp.Or(tc.final, tc.progress, tc.initial), "", ""},
+				}
+				var calls atomic.Int32
+				server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					i := int(calls.Add(1)) - 1
+					if !assert.Less(t, i, len(steps)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					step := steps[i]
+					assert.Equal(t, step.method, r.Method)
+					assert.Equal(t, base+"/tunnel"+step.path, r.URL.Path)
+					values := r.Header.Values(wiretypes.ShardTokenHeader)
+					if step.sent == "" {
+						assert.Zero(t, len(values))
+					} else {
+						assert.True(t, len(values) == 1 && values[0] == step.sent, "wrong token at step %d", i+1)
+					}
+					if step.hint != "" {
+						w.Header().Set(wiretypes.ShardTokenHeader, step.hint)
+					}
+					switch {
+					case i == 0:
+						_, _ = io.WriteString(w, `{"commands":[{"request_id":"req","shard_token":"`+tc.command+`","command_type":"jsonrpc","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}]}`)
+					case step.payload != "":
+						var payload wiretypes.TunnelResponsePayload
+						assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+						assert.Equal(t, "req", payload.RequestID)
+						assert.Equal(t, step.payload, payload.ResponseType)
+						w.WriteHeader(http.StatusOK)
+					default:
+						w.WriteHeader(http.StatusNoContent)
+					}
+				}))
+				client, err := NewTunnelServiceClient(t.Context(), &config.ControlPlaneConfig{
+					BaseURL: mustParseURL(t, server.URL), TunnelBasePath: base, TunnelID: "tunnel", APIKey: "fixture-api-key",
+				}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+				require.NoError(t, err)
+				commands, _, err := client.Poll(t.Context(), 1)
+				require.NoError(t, err)
+				require.Equal(t, 1, len(commands))
+				cmd := commands[0]
+				ctx := routingCommandContext(t, cmd)
+				for _, response := range []*types.TunnelResponse{
+					types.NewJSONRPCNotification(cmd.Channel(), json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/progress"}`), http.StatusOK, nil),
+					types.NewTunnelResponse(cmd.Channel(), json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{}}`), http.StatusOK, nil),
+				} {
+					_, err := client.PostResponse(ctx, cmd.RequestID(), response)
+					require.NoError(t, err)
+					_, _, err = client.Poll(t.Context(), 1)
+					require.NoError(t, err)
+				}
+				require.Equal(t, len(steps), int(calls.Load()))
+			})
+		}
+	}
+}
+
 func TestTunnelServiceClientPostResponseRequiresShardToken(t *testing.T) {
 	t.Parallel()
 
@@ -1906,6 +1986,62 @@ func TestTunnelServiceClientExtraHeadersAreSent(t *testing.T) {
 	assert.NoError(t, err, "Poll should succeed with extra headers enabled")
 }
 
+func TestTunnelServiceClientTunnelBasePath(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, urlPath, tunnelBasePath, want string
+	}{
+		{name: "default", want: "/v1/tunnels"},
+		{name: "existing URL path", urlPath: "/gateway/", want: "/gateway/v1/tunnels"},
+		{name: "custom path", tunnelBasePath: "/custom/tunnels", want: "/custom/tunnels"},
+		{name: "both paths", urlPath: "/gateway/", tunnelBasePath: "/custom/tunnels/", want: "/gateway/custom/tunnels"},
+		{name: "root", urlPath: "/gateway/", tunnelBasePath: "/", want: "/gateway"},
+		{name: "escaped path", urlPath: "/with space/", tunnelBasePath: "/custom%2Ftunnels//nested%25/", want: "/with%20space/custom%2Ftunnels//nested%25"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The released client puts the escaped tunnel ID in URL.Path.
+			want := tc.want + "/id%252Fwith%2520space"
+			server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer test-api-key", r.Header.Get("Authorization"))
+				assert.Equal(t, []string{"example"}, r.Header.Values("X-Example-Header"))
+				assert.False(t, r.URL.Query().Has("ignored"))
+				switch r.Method + " " + r.URL.EscapedPath() {
+				case "GET " + want:
+					_, _ = io.WriteString(w, `{"id":"id/with space"}`)
+				case "GET " + want + "/poll":
+					w.WriteHeader(http.StatusNoContent)
+				case "POST " + want + "/response":
+					w.WriteHeader(http.StatusOK)
+				case "GET " + want + "/cloudflare/runtime":
+					_, _ = io.WriteString(w, `{"cloudflare_tunnel":{"tunnel_id":"id","name":"test","account_id":"account"},"runtime_token":"test-token"}`)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.RequestURI)
+					http.NotFound(w, r)
+				}
+			}))
+			client, err := NewTunnelServiceClient(t.Context(), &config.ControlPlaneConfig{
+				BaseURL: mustParseURL(t, server.URL+"/legacy?ignored=1"), URLPath: tc.urlPath,
+				TunnelBasePath: tc.tunnelBasePath, TunnelID: "id/with space", APIKey: "test-api-key",
+				ExtraHeaders: map[string]string{"X-Example-Header": "example"},
+			}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+			require.NoError(t, err)
+
+			metadata, err := client.FetchTunnelMetadata(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "id/with space", metadata.ID)
+			_, _, err = client.Poll(t.Context(), 1)
+			require.NoError(t, err)
+			ctx := tunnelctx.ContextWithChannel(tunnelctx.ContextWithShardToken(t.Context(), "shard"), types.DefaultChannel)
+			_, err = client.PostResponse(ctx, "request", types.NewNotificationAck(types.DefaultChannel, http.StatusOK, http.Header{}))
+			require.NoError(t, err)
+			_, err = client.FetchManagedCloudflareTunnel(t.Context())
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestNewTunnelServiceClientRejectsInvalidExtraHeaders(t *testing.T) {
 	t.Parallel()
 
@@ -2013,7 +2149,15 @@ func TestTunnelServiceClientFetchTunnelMetadata(t *testing.T) {
 			t.Fatalf("unexpected auth header: %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"tunnel_123","name":"Demo tunnel","description":"demo","residency":"eu","control_plane_url":"https://eu.api.openai.com"}`))
+		_, _ = io.WriteString(w, `{
+			"id":"tunnel_123", "name":"Demo tunnel", "description":"demo",
+			"residency":"eu", "control_plane_url":"https://eu.api.openai.com",
+			"client_release":{
+				"latest_stable":{"version":"0.0.21","released_at":"2026-11-14T18:25:22Z"},
+				"current":{"version":"0.0.10","released_at":"2026-07-02T18:28:29Z"},
+				"upgrade":"required"
+			}
+		}`)
 	}))
 
 	client, err := NewTunnelServiceClient(context.Background(), &config.ControlPlaneConfig{
@@ -2032,6 +2176,33 @@ func TestTunnelServiceClientFetchTunnelMetadata(t *testing.T) {
 	assert.Equal(t, "tunnel_123", metadata.ID)
 	assert.Equal(t, "Demo tunnel", metadata.Name)
 	assert.Equal(t, "demo", metadata.Description)
+	require.Equal(t, &controlplane.ClientReleaseGuidance{
+		LatestStable: controlplane.ClientRelease{Version: "0.0.21", ReleasedAt: "2026-11-14T18:25:22Z"},
+		Current:      &controlplane.ClientRelease{Version: "0.0.10", ReleasedAt: "2026-07-02T18:28:29Z"},
+		Upgrade:      "required",
+	}, metadata.ClientRelease)
+}
+
+func TestTunnelMetadataReleaseCompatibility(t *testing.T) {
+	var fromLegacyService TunnelMetadata
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"tunnel_123"}`), &fromLegacyService))
+	require.Nil(t, fromLegacyService.ClientRelease)
+
+	for _, upgrade := range []string{"", "recommended", "required", "future-policy"} {
+		release := map[string]any{
+			"latest_stable": map[string]string{"version": "0.0.21", "released_at": "2026-11-14T18:25:22Z"},
+		}
+		if upgrade != "" {
+			release["upgrade"] = upgrade
+		}
+		body, err := json.Marshal(map[string]any{"id": "tunnel_123", "client_release": release})
+		require.NoError(t, err)
+		var metadata TunnelMetadata
+		require.NoError(t, json.Unmarshal(body, &metadata))
+		require.NotNil(t, metadata.ClientRelease)
+		require.Nil(t, metadata.ClientRelease.Current)
+		require.Equal(t, upgrade, metadata.ClientRelease.Upgrade)
+	}
 }
 
 func TestTunnelServiceClientFetchTunnelMetadataStatusError(t *testing.T) {

@@ -55,3 +55,7 @@ NOTE 建議使用 In Progress、Recently Completed、Known Issues；無內容的
 ## Agent entrypoints
 
 `AGENTS.md` 應作為跨 Agent 的精簡開發指引，引用本文件而非複製完整流程；如日後需要 Claude Code 專屬入口，可建立 `CLAUDE.md` 引用共同規範。Agent 不應假設所有客戶端都會自動載入這些檔案。此文件是開發文件維護流程的主要來源；日後調整流程時優先修改此處。
+
+### Fork release recovery
+
+The fork workflow tracks merge and publication independently. Build and test before pushing master; an already merged version without a release remains eligible for publication. If a compatible remote tag exists, rebuild from that exact commit rather than moving the tag. Publication is restricted to louisje/tunnel-client master. Remote tags are authoritative; local tags are not used to select release source. Drafts and prereleases for the target version stop publication for manual inspection. Existing releases are not overwritten; incomplete existing releases require manual inspection. Run `bash scripts/fork-release-state_test.sh` to verify state transitions. This does not exercise hosted GitHub publication.
