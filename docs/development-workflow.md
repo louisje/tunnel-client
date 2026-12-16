@@ -59,3 +59,11 @@ NOTE 建議使用 In Progress、Recently Completed、Known Issues；無內容的
 ### Fork release recovery
 
 The fork workflow tracks merge and publication independently. Build and test before pushing master; an already merged version without a release remains eligible for publication. If a compatible remote tag exists, rebuild from that exact commit rather than moving the tag. Publication is restricted to louisje/tunnel-client master. Remote tags are authoritative; local tags are not used to select release source. Drafts and prereleases for the target version stop publication for manual inspection. Existing releases are not overwritten; incomplete existing releases require manual inspection. Run `bash scripts/fork-release-state_test.sh` to verify state transitions. This does not exercise hosted GitHub publication.
+
+### Fork workflow permissions
+
+Upstream release and Homebrew smoke jobs run only in openai/tunnel-client. The fork prepares and tests candidates on a read-only runner with checkout credentials disabled and no PAT. It transfers a Git bundle and four ZIP assets to a separate publish runner. The publish job checks out the triggering trusted commit, validates the upstream tag, candidate SHA, ancestry, version and expected asset names without checking out or executing candidate code. No shared build cache is used. The built-in token handles ordinary pushes and publication.
+
+Configure the upstream-sync GitHub Environment with deployment restricted to master and store UPSTREAM_SYNC_TOKEN only as an environment secret (not a repository secret). Use a fine-grained PAT restricted to louisje/tunnel-client with Contents and Workflows read/write. Only the push step receives the PAT; without it, workflow-changing merges stop before push. Never force push or retry a rejected push with broader credentials. Consider required reviewers for workflow changes: runner isolation does not prove candidate code or artifacts are trustworthy, and newly merged workflow code can affect future runs. Hosted validation and environment configuration are required before enabling unattended privileged pushes.
+
+Run bash scripts/fork-release-state_test.sh, bash scripts/fork-push-master_test.sh and bash scripts/fork-verify-candidate_test.sh for local regression coverage.

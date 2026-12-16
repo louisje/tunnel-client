@@ -6,23 +6,33 @@ on:
     - cron: '17 3 * * *' # Daily 11:17 Asia/Taipei
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: upstream-release-merge
   cancel-in-progress: false
 
 jobs:
-  merge-test-publish:
+  prepare:
     if: github.repository == 'louisje/tunnel-client' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.state.outputs.publish }}
+      merge: ${{ steps.state.outputs.merge }}
+      tag: ${{ steps.upstream.outputs.tag }}
+      upstream: ${{ steps.upstream.outputs.sha }}
+      source: ${{ steps.source.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Test release state transitions
-        run: bash scripts/fork-release-state_test.sh
+        run: |
+          bash scripts/fork-release-state_test.sh
+          bash scripts/fork-push-master_test.sh
+          bash scripts/fork-verify-candidate_test.sh
 
       - name: Resolve upstream stable release
         id: upstream
@@ -83,7 +93,7 @@ jobs:
         if: steps.state.outputs.publish == 'true'
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
       - name: Test merged candidate
         if: steps.state.outputs.publish == 'true'
@@ -122,15 +132,57 @@ jobs:
             rm -rf "$stage"
           done
 
+      - name: Package verified candidate
+        if: steps.state.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          git update-ref refs/heads/verified-candidate HEAD
+          git bundle create dist/candidate.bundle refs/heads/verified-candidate
+
+      - uses: actions/upload-artifact@v4
+        if: steps.state.outputs.publish == 'true'
+        with:
+          name: verified-candidate
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: prepare
+    if: github.repository == 'louisje/tunnel-client' && github.ref == 'refs/heads/master' && needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    environment: upstream-sync
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-candidate
+          path: ${{ runner.temp }}/verified-candidate
+      - name: Validate candidate without checkout
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream }}
+          MERGE: ${{ needs.prepare.outputs.merge }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/fork-verify-candidate.sh "$RUNNER_TEMP/verified-candidate"
       - name: Publish merged source to master
-        if: steps.state.outputs.merge == 'true'
-        run: git push origin HEAD:refs/heads/master
+        if: needs.prepare.outputs.merge == 'true'
+        env:
+          UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source }}
+        run: bash scripts/fork-push-master.sh "$SOURCE_SHA"
 
       - name: Tag and publish verified merge
-        if: steps.state.outputs.publish == 'true'
         env:
-          TAG: ${{ steps.upstream.outputs.tag }}
-          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -149,6 +201,6 @@ jobs:
             echo "::error::Fork release $TAG already exists; refusing to silently replace assets."
             exit 1
           fi
-          gh release create "$TAG" dist/tunnel-client-*.zip \
+          gh release create "$TAG" "$RUNNER_TEMP"/verified-candidate/tunnel-client-*.zip \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
             --notes "Verified fork build incorporating upstream $TAG. Source commit: $SOURCE_SHA."

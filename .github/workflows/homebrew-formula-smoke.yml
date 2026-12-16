@@ -40,6 +40,7 @@ permissions:
 
 jobs:
   smoke:
+    if: github.repository == 'openai/tunnel-client'
     name: Test Homebrew formula from public release
     runs-on: macos-15
     steps:

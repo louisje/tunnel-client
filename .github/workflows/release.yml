@@ -32,6 +32,7 @@ env:
 
 jobs:
   test:
+    if: github.repository == 'openai/tunnel-client'
     name: Test
     runs-on: ubuntu-latest
     steps:
@@ -148,6 +149,7 @@ jobs:
             --archive dist/source/tunnel-client-runtime-cloudflared-source-v0.0.0-dev.tar.gz
 
   build:
+    if: github.repository == 'openai/tunnel-client'
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: test
     runs-on: ubuntu-latest
@@ -523,6 +525,7 @@ jobs:
           if-no-files-found: error
 
   source-export:
+    if: github.repository == 'openai/tunnel-client'
     name: Build runtime source exports
     needs: test
     runs-on: ubuntu-latest
@@ -626,7 +629,7 @@ jobs:
     name: Release
     outputs:
       prerelease: ${{ steps.release_meta.outputs.prerelease }}
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.repository == 'openai/tunnel-client' && startsWith(github.ref, 'refs/tags/')
     needs:
       - build
       - source-export
@@ -1329,7 +1332,7 @@ jobs:
   published-catalog:
     name: Verify published stable release catalog
     needs: release
-    if: needs.release.outputs.prerelease == 'false'
+    if: github.repository == 'openai/tunnel-client' && needs.release.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -1350,7 +1353,7 @@ jobs:
     name: Publish container
     needs:
       - test
-    if: ${{ always() && needs.test.result == 'success' }}
+    if: ${{ always() && github.repository == 'openai/tunnel-client' && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1430,7 +1433,7 @@ jobs:
     name: Publish ${{ matrix.title }} container
     needs:
       - test
-    if: ${{ always() && needs.test.result == 'success' }}
+    if: ${{ always() && github.repository == 'openai/tunnel-client' && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
