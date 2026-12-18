@@ -60,6 +60,8 @@ type dispatcherChannelBinding struct {
 	TransportKind                    runtimeconfig.MCPTransportKind
 	Transport                        mcp.Transport
 	StdioSendInitializedNotification bool
+	StdioForwardingMode              string
+	MaxConcurrentRequests            int
 	Routable                         func() bool
 	SupportsMCP                      bool
 	SupportsOAuth                    bool
@@ -126,6 +128,8 @@ func newConfiguredChannelBindings(cfg *runtimeconfig.MCPConfig, factory *mcpclie
 			TransportKind:                    transportKind,
 			Transport:                        transport,
 			StdioSendInitializedNotification: cfg.StdioSendInitializedNotification,
+			StdioForwardingMode:              cfg.StdioForwardingMode,
+			MaxConcurrentRequests:            cfg.MaxConcurrentRequests,
 			SupportsMCP:                      true,
 			SupportsOAuth:                    channelName == types.DefaultChannel,
 			SupportsSessionTermination:       transportKind == runtimeconfig.MCPTransportHTTPStreamable,
@@ -209,9 +213,17 @@ func newProcessorChannelBindings(p processorChannelBindingsParams) (map[types.Ch
 			// initialization for callers that omit notifications/initialized is an
 			// explicit operator opt-in so legacy stdio servers keep verbatim behavior.
 			if binding.TransportKind == runtimeconfig.MCPTransportStdio {
-				transport = mcpclient.NewStdioForwardingTransportWithOptions(transport, mcpclient.StdioForwardingOptions{
-					SendInitializedNotification: binding.StdioSendInitializedNotification,
-				})
+				if binding.StdioForwardingMode == "multiplexed" {
+					var err error
+					transport, err = mcpclient.NewMultiplexedStdioForwardingTransport(binding.Transport, binding.MaxConcurrentRequests, binding.StdioSendInitializedNotification)
+					if err != nil {
+						return nil, err
+					}
+				} else {
+					transport = mcpclient.NewStdioForwardingTransportWithOptions(transport, mcpclient.StdioForwardingOptions{
+						SendInitializedNotification: binding.StdioSendInitializedNotification,
+					})
+				}
 				if canonical == types.DefaultChannel {
 					transport = mcpclient.ObserveStdioForwardingTransport(transport, p.ProtocolObservation)
 				}

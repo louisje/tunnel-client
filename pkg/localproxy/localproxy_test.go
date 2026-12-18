@@ -27,6 +27,17 @@ import (
 	"github.com/openai/tunnel-client/testsupport/mockmcpserver"
 )
 
+// TestMain isolates ambient logging settings before parallel tests start.
+func TestMain(m *testing.M) {
+	for _, key := range []string{"LOG_LEVEL", "LOG_FORMAT"} {
+		if err := os.Unsetenv(key); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(m.Run())
+}
+
 type lockedBuffer struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer

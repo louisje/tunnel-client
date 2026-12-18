@@ -175,6 +175,9 @@ type Bridge struct {
 
 	mu sync.RWMutex
 
+	// Optional per-instance start seam; nil uses exec.Cmd.Start. Set before use.
+	startCommand func(*exec.Cmd) error
+
 	cfg           commandConfig
 	cmd           *exec.Cmd
 	pid           int
@@ -213,11 +216,18 @@ func NewBridge(lifecycle fx.Lifecycle, logger *slog.Logger) *Bridge {
 // NewBridgeWithLookupEnv reads command configuration through lookupEnv.
 // A nil lookupEnv uses the process environment; child processes still inherit it.
 func NewBridgeWithLookupEnv(lifecycle fx.Lifecycle, logger *slog.Logger, lookupEnv func(string) (string, bool)) *Bridge {
+	return NewBridgeWithStarter(lifecycle, logger, lookupEnv, nil)
+}
+
+// NewBridgeWithStarter permits dependency injection of OS process startup.
+// A nil starter uses exec.Cmd.Start; a non-nil starter must obey its contract.
+func NewBridgeWithStarter(lifecycle fx.Lifecycle, logger *slog.Logger, lookupEnv func(string) (string, bool), starter func(*exec.Cmd) error) *Bridge {
 	cfg := defaultCommandConfig(lookupEnv)
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	b := &Bridge{
+		startCommand: starter,
 		logger:       logger.With(slog.String("component", "codexappserver")),
 		cfg:          cfg,
 		eventHistory: make([]Event, defaultEventCapacity),
@@ -358,14 +368,31 @@ func (b *Bridge) Stop(ctx context.Context) error {
 	b.shuttingDown = true
 	cmd := b.cmd
 	waitDone := b.waitDone
+	startupDone := b.startupCh
 	stdin := b.stdin
 	b.mu.Unlock()
 
+	waitStartup := func() error {
+		if startupDone == nil {
+			return nil
+		}
+		select {
+		case <-startupDone:
+			return nil
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-startupDone:
+			return nil
+		}
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}
 	if cmd == nil || cmd.Process == nil {
-		return nil
+		return waitStartup()
 	}
 	if runtime.GOOS == "windows" {
 		// Windows does not implement Unix SIGTERM. Closing stdin lets a
@@ -373,7 +400,7 @@ func (b *Bridge) Stop(ctx context.Context) error {
 		if waitDone != nil {
 			select {
 			case <-waitDone:
-				return nil
+				return waitStartup()
 			default:
 			}
 		}
@@ -382,13 +409,13 @@ func (b *Bridge) Stop(ctx context.Context) error {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 	}
 	if waitDone == nil {
-		return nil
+		return waitStartup()
 	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-waitDone:
-		return nil
+		return waitStartup()
 	}
 }
 
@@ -840,14 +867,28 @@ func (b *Bridge) startProcessLocked() error {
 		_ = stderr.Close()
 		return errors.New("codex bridge is shutting down")
 	}
-	if err := cmd.Start(); err != nil {
-		b.mu.Unlock()
+	b.mu.Unlock()
+	start := b.startCommand
+	if start == nil {
+		start = (*exec.Cmd).Start
+	}
+	if err := start(cmd); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
 		return fmt.Errorf("start process: %w", err)
 	}
 
+	b.mu.Lock()
+	if b.shuttingDown {
+		b.mu.Unlock()
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		return errors.New("codex bridge is shutting down")
+	}
 	waitDone := make(chan struct{})
 	b.cmd = cmd
 	b.pid = cmd.Process.Pid

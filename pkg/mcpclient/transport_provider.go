@@ -80,9 +80,13 @@ func (p stdioTransportProvider) Build(params TransportBuildParams) (mcp.Transpor
 	if params.Config != nil {
 		commandConfig.StdioFailurePolicy = params.Config.StdioFailurePolicy
 	}
-	transport, err := p.commandFactory.transportForChannel(params.Binding.Channel).Transport(commandConfig)
+	child := p.commandFactory.transportForChannel(params.Binding.Channel)
+	transport, err := child.Transport(commandConfig)
 	if err != nil {
 		return nil, err
+	}
+	if params.Config != nil && params.Config.StdioForwardingMode == "multiplexed" {
+		return transport, nil
 	}
 	return newContextCancellationPreservingSharedConnectionTransport(transport), nil
 }

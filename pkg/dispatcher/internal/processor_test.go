@@ -4350,3 +4350,122 @@ func (r *countingResponder) PostResponse(context.Context, types.RequestID, *type
 	r.calls.Add(1)
 	return "", r.err
 }
+
+func TestProcessorMultiplexedCancellationEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = tunnelctx.ContextWithSessionID(ctx, "session-A")
+	a, b := mcp.NewInMemoryTransports()
+	conn, err := a.Connect(ctx)
+	require.NoError(t, err)
+	peer, err := b.Connect(ctx)
+	require.NoError(t, err)
+	defer peer.Close()
+	transport, closeTransport := mcpclient.NewExperimentalMultiplexedTransport(ctx, conn, 4)
+	defer closeTransport()
+	meter := sdkmetric.NewMeterProvider()
+	defer meter.Shutdown(context.Background())
+	responder := &countingResponder{}
+	processor, err := NewProcessor(processorParams{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ChannelBindings: newTestChannelBindings(transport),
+		TunnelResponder: responder, MCPConfig: newTestMCPConfig(t, 4*time.Second), OAuthHTTPClient: &http.Client{},
+		ControlPlaneCfg: newTestControlPlaneConfig(t), MeterProvider: meter,
+	})
+	require.NoError(t, err)
+	id, err := jsonrpc.MakeID("original")
+	require.NoError(t, err)
+	cmd := &fakePolledCommand{id: types.RequestID("call"), message: &jsonrpc.Request{ID: id, Method: "tools/list"}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "shard"}
+	done := make(chan error, 2)
+	go func() { done <- processor.Process(ctx, cmd) }()
+	msg, err := peer.Read(ctx)
+	require.NoError(t, err)
+	wire := msg.(*jsonrpc.Request)
+	require.NotEqual(t, id, wire.ID)
+	notification := &fakePolledCommand{id: types.RequestID("cancel"), message: &jsonrpc.Request{Method: "notifications/cancelled", Params: []byte(`{"requestId":"original"}`)}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "shard"}
+	go func() { done <- processor.Process(ctx, notification) }()
+	msg, err = peer.Read(ctx)
+	require.NoError(t, err)
+	n := msg.(*jsonrpc.Request)
+	require.Equal(t, "notifications/cancelled", n.Method)
+	raw, err := jsonrpc.EncodeMessage(wire)
+	require.NoError(t, err)
+	var envelope map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &envelope))
+	require.JSONEq(t, `{"requestId":`+string(envelope["id"])+`}`, string(n.Params))
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: wire.ID, Result: []byte("{}")}))
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	require.EqualValues(t, 2, responder.calls.Load())
+}
+
+func TestProcessorMultiplexedHistoryEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = tunnelctx.ContextWithSessionID(ctx, "session-A")
+	a, b := mcp.NewInMemoryTransports()
+	conn, err := a.Connect(ctx)
+	require.NoError(t, err)
+	peer, err := b.Connect(ctx)
+	require.NoError(t, err)
+	defer peer.Close()
+	transport, closeTransport := mcpclient.NewExperimentalMultiplexedTransport(ctx, conn, 4)
+	defer closeTransport()
+	meter := sdkmetric.NewMeterProvider()
+	defer meter.Shutdown(context.Background())
+	responder := &countingResponder{}
+	processor, err := NewProcessor(processorParams{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ChannelBindings: newTestChannelBindings(transport),
+		TunnelResponder: responder, MCPConfig: newTestMCPConfig(t, 4*time.Second), OAuthHTTPClient: &http.Client{},
+		ControlPlaneCfg: newTestControlPlaneConfig(t), MeterProvider: meter,
+	})
+	require.NoError(t, err)
+	id, err := jsonrpc.MakeID("original")
+	require.NoError(t, err)
+	cmd := &fakePolledCommand{id: types.RequestID("call"), message: &jsonrpc.Request{ID: id, Method: "tools/list"}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "shard"}
+	done := make(chan error, 2)
+	go func() { done <- processor.Process(ctx, cmd) }()
+	msg, err := peer.Read(ctx)
+	require.NoError(t, err)
+	wire := msg.(*jsonrpc.Request)
+	require.NotEqual(t, id, wire.ID)
+	notification := &fakePolledCommand{id: types.RequestID("cancel"), message: &jsonrpc.Request{Method: "notifications/cancelled", Params: []byte(`{"requestId":"original"}`)}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "shard"}
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: wire.ID, Result: []byte("{}")}))
+	require.NoError(t, <-done)
+	go func() { done <- processor.Process(ctx, cmd) }()
+	msg, err = peer.Read(ctx)
+	require.NoError(t, err)
+	wire = msg.(*jsonrpc.Request)
+	// Reused identity must never reach the peer as cancellation.
+	_ = processor.Process(ctx, notification)
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: wire.ID, Result: []byte("{}")}))
+	require.NoError(t, <-done)
+	probe, cancelProbe := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancelProbe()
+	_, err = peer.Read(probe)
+	require.Error(t, err)
+}
+
+type rejectingCancellationTransport struct {
+	countingForwardingTransport
+	rejected atomic.Int32
+}
+
+func (t *rejectingCancellationTransport) ConnectCancellationNotification(context.Context) (mcpclient.ForwardingConnection, error) {
+	t.rejected.Add(1)
+	return nil, errors.New("external cancellation requires verified target incarnation")
+}
+func TestProcessorUnverifiedCancellationAck(t *testing.T) {
+	transport := &rejectingCancellationTransport{}
+	responder := newRecordingResponder()
+	processor, err := NewProcessor(processorParams{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ChannelBindings: newTestChannelBindings(transport), TunnelResponder: responder, MCPConfig: newTestMCPConfig(t, time.Second), OAuthHTTPClient: &http.Client{}, ControlPlaneCfg: newTestControlPlaneConfig(t), MeterProvider: newTestMeterProvider(t)})
+	require.NoError(t, err)
+	session := "session-A"
+	cmd := &fakePolledCommand{id: types.RequestID("cancel-rejected"), message: &jsonrpc.Request{Method: "notifications/cancelled", Params: []byte(`{"requestId":"original"}`)}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "shard", sessionID: &session}
+	require.NoError(t, processor.Process(context.Background(), cmd))
+	got := responder.waitForResponse(t)
+	require.Equal(t, cmd.id, got.requestID)
+	require.Equal(t, types.ResponseTypeNotificationAcknowledgment, got.response.Type())
+	require.Equal(t, http.StatusBadGateway, got.response.ResponseCode())
+	require.EqualValues(t, 1, transport.rejected.Load())
+	require.Zero(t, transport.calls.Load())
+}

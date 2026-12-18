@@ -41,6 +41,8 @@ type stdioCommandTransport struct {
 	recoveryCancel  context.CancelFunc
 	recoveryDone    chan struct{}
 	onChildLost     func()
+	muxOwner        *multiplexedStdioFactory
+	onMuxChildLost  func(uint64)
 	onChildStarted  func(uint64, int)
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
@@ -149,12 +151,25 @@ func (t *stdioCommandTransport) Transport(cfg *runtimeconfig.MCPConfig) (mcp.Tra
 // Connect never waits for a replacement child. This lets each failed logical
 // request complete and allows the next request to use a fresh MCP session.
 func (t *stdioCommandTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	return t.connectOwned(ctx, nil)
+}
+
+func (t *stdioCommandTransport) connectOwned(ctx context.Context, owner *multiplexedStdioFactory) (mcp.Connection, error) {
 	t.mu.Lock()
+	if t.muxOwner != owner {
+		t.mu.Unlock()
+		return nil, fmt.Errorf("raw stdio transport owned by multiplexer")
+	}
 	if !t.active || t.stopping || t.transport == nil {
 		t.mu.Unlock()
 		return nil, errStdioChildRestarting
 	}
 	transport := t.transport
+	if owner != nil {
+		if _, ok := transport.Reader.(*multiplexedFrameReader); !ok {
+			transport.Reader = &multiplexedFrameReader{reader: transport.Reader, limit: multiplexedResponseLimit}
+		}
+	}
 	generation := t.generation
 	t.mu.Unlock()
 
@@ -163,7 +178,7 @@ func (t *stdioCommandTransport) Connect(ctx context.Context) (mcp.Connection, er
 		return nil, err
 	}
 	t.mu.Lock()
-	stillCurrent := t.active && !t.stopping && t.generation == generation
+	stillCurrent := t.active && !t.stopping && t.generation == generation && t.muxOwner == owner
 	t.mu.Unlock()
 	if !stillCurrent {
 		_ = conn.Close()
@@ -180,7 +195,9 @@ func (t *stdioCommandTransport) Generation() uint64 {
 
 func (t *stdioCommandTransport) SetOnChildLost(callback func()) {
 	t.mu.Lock()
-	t.onChildLost = callback
+	if t.muxOwner == nil {
+		t.onChildLost = callback
+	}
 	t.mu.Unlock()
 }
 
@@ -330,6 +347,7 @@ func (t *stdioCommandTransport) childLost(generation uint64, reason string, caus
 	}
 	delay := t.restartDelay
 	callback := t.onChildLost
+	muxCallback := t.onMuxChildLost
 	policy := t.policy
 	signalForwarded := t.signalForwarded
 	cmd, stdin, stdout, waitDone := t.cmd, t.stdin, t.stdout, t.waitDone
@@ -356,7 +374,9 @@ func (t *stdioCommandTransport) childLost(generation uint64, reason string, caus
 	if t.observation != nil {
 		t.observation.childClosed(observationGeneration, observationReason)
 	}
-	if callback != nil {
+	if muxCallback != nil {
+		muxCallback(generation)
+	} else if callback != nil {
 		callback()
 	}
 	if signalForwarded || policy == runtimeconfig.StdioFailurePolicyExit {

@@ -38,6 +38,8 @@ This folder contains customer-facing operator docs and contributor docs for
 
 ## Maintainer / contributor docs
 
+- **Fork proposal: message-driven multiplexed STDIO**: [design and acceptance gates](message-driven-stdio-design.md)
+
 - **Guide theme and visual manifest**: [`pdf/`](pdf)
 - **Guide HTML archive command**: `make end-user-guide-html`
 - **Guide slide deck command**: `make end-user-guide-slides`

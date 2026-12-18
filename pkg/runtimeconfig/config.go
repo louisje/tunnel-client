@@ -416,7 +416,8 @@ type MCPConfig struct {
 	// StdioFailurePolicy controls recovery after an unexpected stdio child loss.
 	// The zero value uses internal restart; exit delegates recovery to an
 	// external supervisor.
-	StdioFailurePolicy StdioFailurePolicy
+	StdioFailurePolicy  StdioFailurePolicy
+	StdioForwardingMode string
 	// ForwardTraceContext opts in to forwarding validated tunnel trace context
 	// through MCP params._meta. False preserves the caller's request metadata.
 	ForwardTraceContext bool
@@ -706,6 +707,7 @@ func RegisterFlags(fs *pflag.FlagSet, flavor Flavor) {
 	fs.String("http-proxy", "", "Global outbound HTTP proxy (applies to control-plane, MCP, and Harpoon) (format <url|env:VAR>)")
 	fs.StringArray("mcp.server-url", nil, "Target MCP server URL (repeatable; format url=...,channel=...,unix-socket=...,http-proxy=...,client-cert=...,client-key=...) (env.MCP_SERVER_URL)")
 	fs.StringArray("mcp.command", nil, "Command to launch an MCP server over stdio (repeatable; format command=...,channel=...) (env.MCP_COMMAND)")
+	fs.String("mcp.stdio-forwarding-mode", "serialized", "STDIO forwarding mode: serialized or experimental multiplexed (env.MCP_STDIO_FORWARDING_MODE)")
 	fs.String("mcp.stdio-failure-policy", string(StdioFailurePolicyRestart), "Recovery after an unexpected stdio child loss: restart internally or exit for an external supervisor (env.MCP_STDIO_FAILURE_POLICY)")
 	fs.Bool("mcp.stdio-send-initialized-notification", false, "Opt in to sending notifications/initialized after a successful stdio initialize response (env.MCP_STDIO_SEND_INITIALIZED_NOTIFICATION)")
 	fs.Bool("mcp.trace", false, "Enable MCP JSON-RPC trace (env.MCP_TRACE)")
@@ -2175,6 +2177,10 @@ func buildMCPConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), gl
 	if err != nil {
 		return MCPConfig{}, err
 	}
+	stdioForwardingMode, err := resolveStdioForwardingMode(fs, lookupEnv)
+	if err != nil {
+		return MCPConfig{}, err
+	}
 	stdioFailurePolicy, err := resolveStdioFailurePolicy(fs, lookupEnv)
 	if err != nil {
 		return MCPConfig{}, err
@@ -2285,6 +2291,7 @@ func buildMCPConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), gl
 		StartupWaitTimeout:               startupWaitTimeout,
 		StdioSendInitializedNotification: stdioSendInitializedNotification,
 		StdioFailurePolicy:               stdioFailurePolicy,
+		StdioForwardingMode:              stdioForwardingMode,
 		ForwardTraceContext:              forwardTraceContext,
 		Trace:                            trace,
 		TraceBody:                        traceBody,
@@ -3036,3 +3043,20 @@ func parseURL(raw string) (*url.URL, error) {
 
 // ParseURL exposes the shared URL validator for full-client adapters.
 func ParseURL(raw string) (*url.URL, error) { return parseURL(raw) }
+
+func resolveStdioForwardingMode(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) (string, error) {
+	raw, source := "serialized", "MCP_STDIO_FORWARDING_MODE"
+	if v, ok := lookupEnv(source); ok && v != "" {
+		raw = v
+	}
+	if v, ok := changedStringFlag(fs, "mcp.stdio-forwarding-mode"); ok {
+		raw = v
+		source = "--mcp.stdio-forwarding-mode"
+	}
+	switch raw {
+	case "serialized", "multiplexed":
+		return raw, nil
+	default:
+		return "", fmt.Errorf("invalid %s: must be serialized or multiplexed", source)
+	}
+}
