@@ -489,7 +489,7 @@ func TestHarnessStdioResponseDeadlineKeepsServingAfterTimedOutRequest(t *testing
 		}},
 	}
 
-	var logs bytes.Buffer
+	var logs harnesspkg.LockedBuffer
 	commandArgs := append([]string{
 		"env",
 		"MOCK_MCP_DROP_RESPONSE_NAME=timeout",

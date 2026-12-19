@@ -25,6 +25,7 @@ import (
 
 type stdioCommandTransport struct {
 	logger                *slog.Logger
+	lifecycleLog          stdioLifecycleLogger
 	lifecycle             fx.Lifecycle
 	shutdowner            fx.Shutdowner
 	observation           *ProtocolObservation
@@ -262,6 +263,7 @@ func (t *stdioCommandTransport) start(ctx context.Context) error {
 }
 
 func (t *stdioCommandTransport) stop(ctx context.Context) error {
+	defer t.lifecycleLog.close()
 	t.mu.Lock()
 	t.stopping = true
 	t.active = false
@@ -592,14 +594,14 @@ func (t *stdioCommandTransport) logInfo(ctx context.Context, msg string, attrs .
 	if t.logger == nil {
 		return
 	}
-	t.logger.InfoContext(ctx, msg, attrs...)
+	t.lifecycleLog.enqueue(t.logger, slog.LevelInfo, msg, attrs...)
 }
 
 func (t *stdioCommandTransport) logWarn(ctx context.Context, msg string, attrs ...any) {
 	if t.logger == nil {
 		return
 	}
-	t.logger.WarnContext(ctx, msg, attrs...)
+	t.lifecycleLog.enqueue(t.logger, slog.LevelWarn, msg, attrs...)
 }
 
 type stdioEOFReader struct {

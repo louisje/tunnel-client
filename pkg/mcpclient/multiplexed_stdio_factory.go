@@ -157,8 +157,8 @@ func NewMultiplexedStdioForwardingTransport(transport mcp.Transport, limit int, 
 		if life.Err() != nil {
 			return
 		}
-		if err := f.ensureRouter(life); err != nil && child.logger != nil {
-			child.logger.Warn("multiplexed stdio reader installation failed")
+		if err := f.ensureRouter(life); err != nil {
+			child.logWarn(context.Background(), "multiplexed stdio reader installation failed")
 		}
 	}
 	child.mu.Unlock()

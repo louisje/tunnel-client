@@ -160,6 +160,7 @@ func WithScenarioTimeout(timeout time.Duration) HarnessOption {
 }
 
 // WithLogWriter overrides the writer used by the tunnel-client logging module.
+// The supplied writer must support concurrent access if read while logging.
 // The harness always tees writes into an internal buffer so logs can be dumped
 // when ExecuteScenarious encounters an error.
 func WithLogWriter(w io.Writer) HarnessOption {
@@ -217,27 +218,28 @@ type Harness struct {
 	beforeStop       func(*Harness)
 	commandObserver  func(controlplane.PolledCommand)
 	logWriter        io.Writer
-	logBuffer        *lockedBuffer
+	logBuffer        *LockedBuffer
 }
 
-type lockedBuffer struct {
+// LockedBuffer provides concurrency-safe log capture and snapshots. Its zero value is ready to use.
+type LockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (b *lockedBuffer) Write(p []byte) (int, error) {
+func (b *LockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
 }
 
-func (b *lockedBuffer) Len() int {
+func (b *LockedBuffer) Len() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Len()
 }
 
-func (b *lockedBuffer) String() string {
+func (b *LockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
@@ -360,7 +362,7 @@ func NewHarness(t testing.TB, opts ...HarnessOption) *Harness {
 		cfg.clientCustomizer(clientCfg)
 	}
 
-	var logBuf lockedBuffer
+	var logBuf LockedBuffer
 	var logWriter io.Writer = &logBuf
 	if cfg.logWriter != nil {
 		logWriter = io.MultiWriter(cfg.logWriter, &logBuf)

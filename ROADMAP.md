@@ -6,12 +6,12 @@
 
 ### Message-driven multiplexed STDIO（已啟動）
 
-- [ ] M0–M5: baseline, persistent reader/router, lifecycle isolation, local notifications, opt-in integration and real acceptance. See [design and acceptance gates](docs/message-driven-stdio-design.md). M0/M1/M3/M4 locally accepted; M2 conditionally accepted; M5.1 scoped local acceptance complete; see NOTE.md. Retain serialized default.
+- [ ] M0–M5: baseline, persistent reader/router, lifecycle isolation, local notifications, opt-in integration and real acceptance. See [design and acceptance gates](docs/message-driven-stdio-design.md). M0/M1/M3/M4 locally accepted; M2 conditionally accepted; M5.1 scoped and general lifecycle logging Linux ARM64 local acceptance complete; see NOTE.md. Retain serialized default.
 - [ ] M6: coordinate Terminal Toolkit unsolicited execution notifications after receiver acceptance; local only, no hosted dispatch.
 
 ### Codex Status startup isolation（已啟動）
 
-- [x] CS6 (CS1–CS6 scoped locally accepted via split regression): [startup isolation design](docs/codex-status-startup-isolation.md). Separate baseline defect; M5.4d scoped local acceptance complete; platform and production gates remain.
+- [x] CS6 (CS1–CS6 scoped locally accepted via split regression): [startup isolation design](docs/codex-status-startup-isolation.md). Separate baseline defect; M5.4d scoped local acceptance complete; Linux ARM64 split acceptance complete; remaining platform and production gates remain.
 
 ## Backlog
 
@@ -29,4 +29,4 @@
 
 - **MCP reverse communication / progress forwarding**: revisit when ChatGPT / Control Plane support and feedback are clearer. Validate server-initiated notifications and requests (e.g. sampling) separately; evaluate queue integration and session lifecycle only after delivery is demonstrated. See [MCP experiments](docs/mcp-experiments.md).
 
-- Message-driven STDIO: M4 local integration accepted; M5 local full repository race passed (cache reused); hosted multi-conversation acceptance pending. Serialized remains default. Before production opt-in, restore external cancellation only with a trusted upstream target-incarnation contract (M5.2 fail-closed locally accepted; hosted ACK interpretation pending), legacy multi-session negotiation (M5.3 deferred), M5.4 residual resource and hosted preservation gates (M5.4a eager installation separation locally accepted; M5.4b owner-context contract locally accepted; M5.4c combined lifecycle fault injection locally accepted; M5.4d split uncached regression locally accepted), and general child lifecycle logging with blocked sinks (outside the M5.1 local notification consumer scope). M6 remains dependent on M5.
+- Message-driven STDIO: M4 local integration accepted; M5 local full repository race passed (cache reused); hosted multi-conversation acceptance pending. Serialized remains default. Before production opt-in, restore external cancellation only with a trusted upstream target-incarnation contract (M5.2 fail-closed locally accepted; hosted ACK interpretation pending), legacy multi-session negotiation (M5.3 deferred), M5.4 residual resource and hosted preservation gates (M5.4a eager installation separation locally accepted; M5.4b owner-context contract locally accepted; M5.4c combined lifecycle fault injection locally accepted; M5.4d split uncached regression locally accepted on macOS and Linux ARM64), and hosted/cross-platform acceptance of general child lifecycle logging (Linux ARM64 locally accepted including E2E compatibility). M6 remains dependent on M5.
