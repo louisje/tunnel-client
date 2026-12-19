@@ -15,7 +15,7 @@
 
 ## Backlog
 
-- **Codex status capability probe isolation**: remove synchronous unbounded subprocess from HTTP status path; preserve state compatibility, configured command semantics, bounded single-flight refresh and lifecycle cleanup. Separate from CS1–CS6 startup lock acceptance.
+- **Codex status capability probe isolation (CP1–CP6; independent, non-blocking development)**: [design and acceptance matrix](docs/codex-capability-probe-isolation.md). Develop on `feature/codex-capability-probe`; design complete, implementation not started. Not a prerequisite for M5/M6 development or scoped acceptance. Existing production safety gates remain unchanged.
 
 - **mTLS certificate automation**: operator tooling for certificate issuance and rotation.
 - **Control-plane allowlisting**: evaluate IP-based controls or tighter network restrictions.
