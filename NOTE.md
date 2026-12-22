@@ -1200,3 +1200,27 @@ The isolated two-host drill and cross-UID checks passed locally. Production
 approval remains NO-GO. These external gates do not block local development
 closure. Atomic Commit awaits approval. Next is M5 local final review and
 closure, followed by M6 notification integration.
+
+### M5 Local Final Closure
+
+Scoped local acceptance is complete for M5.1–M5.8. The final review
+confirmed serialized default, experimental multiplexed opt-in, bounded
+accounted resources and fail-closed external cancellation. M5.3 legacy
+negotiation remains deferred pending an explicit compatibility decision.
+
+The current M5 source matches HEAD. L7's uncached Go and Go Race full
+regressions cover the current Go tree; no unaffected tests were repeated.
+Earlier specialist and M5.7c evidence is retained separately. Review and
+SHA-256 evidence: /tmp/tunnel-m5-local-final.YbiAcP21
+
+Deferred acceptance
+- DEFERRED: Hosted Control Plane correlation, progress/ACK, timing, multi-session
+  behavior and authenticated cancellation identity across restarts.
+- DEFERRED: upstream compatibility and legacy negotiation decisions.
+- DEFERRED: macOS/Windows native runtime and process lifecycle acceptance.
+- DEFERRED: production resource policy, independent trust, release deployment
+  and operational gates. Accounted payload limits do not bound total heap/RSS.
+
+Local closure does not enable production multiplexing or hosted dispatch.
+M6 local receiver coordination is next. Production NO-GO. Atomic Commit
+awaits approval.

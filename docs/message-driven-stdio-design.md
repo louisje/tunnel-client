@@ -1497,3 +1497,27 @@ independent backup retention remain deferred. Production remains NO-GO.
 The local development sequence is L7 conditional closure, M5 local final
 review, then M6 unsolicited execution notification integration. Hosted
 acceptance and production authorization remain separate. Evidence: /tmp/tunnel-l7-closure.cyCU2GMt.
+
+### M5 Local Final Closure
+
+| Scope | Local contract and disposition |
+| --- | --- |
+| M5.1 | Exclusive STDIO reader ownership and bounded lifecycle logging; blocked sinks do not hold lifecycle locks. |
+| M5.2 | Generation fencing and bounded identity history; production external cancellation fails closed without authenticated target incarnation. |
+| M5.3 | Legacy negotiation remains DEFERRED pending an explicit compatibility decision. Existing initialization guards and fallback fixtures do not establish hosted negotiation. |
+| M5.4 | Preserve completed responses across retirement; bound restored response and notification data. Explicit owner cancellation or Close releases handles. |
+| M5.5 | Real Fx fixtures cover mode selection, initialization, concurrent routing, restart, cancellation/ACK, overload and shutdown on Linux ARM64. |
+| M5.6 | Local accounting and stress acceptance covers retained payloads and ownership. Temporary allocation, SDK reclamation and total heap/RSS remain production policy concerns. |
+| M5.7 | Strict local mock verifies command IDs, opaque shard routing, response/error preservation, oversized responses and ACK behavior. Hosted semantics remain unverified. |
+| M5.8 | Review permits local experimental development. Serialized remains default; production opt-in and hosted dispatch remain NO-GO. |
+
+The current Go tree matches HEAD. The uncached Go and Go Race regressions
+recorded with L7 cover this tree, including the M5 packages and E2E tests.
+Earlier specialist evidence applies to its recorded source revisions; it
+was not rerun for this review. Evidence: /tmp/tunnel-m5-local-final.YbiAcP21.
+
+Hosted Control Plane, upstream compatibility, macOS/Windows native process
+lifecycle and production gates remain deferred. Release provenance and L7
+local recovery acceptance do not establish independent production trust.
+M6 local receiver coordination may follow; hosted notification dispatch
+requires separate acceptance. Production NO-GO.

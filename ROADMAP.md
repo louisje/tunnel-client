@@ -7,11 +7,11 @@
 ### Message-driven multiplexed STDIO（已啟動）
 
 - [ ] M0–M5: baseline, persistent reader/router, lifecycle isolation, local notifications, opt-in integration and real acceptance. See [design and acceptance gates](docs/message-driven-stdio-design.md). M0/M1/M3/M4 locally accepted; M2 conditionally accepted; M5.1 scoped and general lifecycle logging Linux ARM64 local acceptance complete; see NOTE.md. Retain serialized default.
-- [ ] M5.5 Real Runtime Acceptance (scoped Linux ARM64 local acceptance complete; production gates remain): a Fx wiring (local race x3 passed), b startup/initialization/reader ownership (scoped local race x3 passed), c modern concurrent sessions and routing (scoped local race x3 passed), d restart/generation/preservation (scoped local race x3 passed), e fail-closed cancellation/ACK/overload (scoped local race x3 passed), f shutdown and full regression (passed).
-- [ ] M5.6 Resource Boundary Review: scoped Linux ARM64 local acceptance complete; final full race regression and Windows AMD64/macOS ARM64 cross-compilation passed; platform and hosted production gates remain.
+- [x] M5.5 Real Runtime Acceptance (scoped Linux ARM64 local acceptance complete; production gates remain): a Fx wiring (local race x3 passed), b startup/initialization/reader ownership (scoped local race x3 passed), c modern concurrent sessions and routing (scoped local race x3 passed), d restart/generation/preservation (scoped local race x3 passed), e fail-closed cancellation/ACK/overload (scoped local race x3 passed), f shutdown and full regression (passed).
+- [x] M5.6 Resource Boundary Review: scoped Linux ARM64 local acceptance complete; final full race regression and Windows AMD64/macOS ARM64 cross-compilation passed; platform and hosted production gates remain.
 - [x] M5.7 Local Control Plane Compatibility (scoped local): a initial contract audit and matrix recorded; b scoped local isolation and strict negative contract race x3 passed; c scoped local response/error preservation race x3 passed, d scoped local oversized response compatibility race x3 passed, e scoped local notification ACK/progress/warning compatibility race x3 passed, f full local race regression passed; not hosted acceptance.
 - [x] M5.8 Production Readiness Review (review only): Go/No-Go matrix and proposed rollout/rollback recorded in design; production NO-GO, gates remain open.
-- [ ] M5 follow-up: Local Production Gate Hardening and external acceptance.
+- [ ] M5 follow-up: local hardening accepted; external production gates remain deferred.
   - [x] L1 Real Fx stale-generation callback injection with active pending request (scoped local).
   - [x] L2 Multi-pending physical overflow retirement and replacement recovery (scoped local).
   - [x] L3 Logical overflow recovery with direct generation/router identity and separate E2E same-PID evidence (scoped local).
@@ -64,6 +64,7 @@
     - [ ] L6.5 Verification and negative fixtures.
   - [ ] L7 Isolated rollback rehearsal.
   - [ ] External hosted/upstream/platform acceptance with explicit authorization.
+- [x] M5 Local Final Closure: scoped Linux ARM64 acceptance and current full Go/Race evidence reviewed. M5.3 legacy negotiation and external gates remain deferred.
 - [ ] M6: coordinate Terminal Toolkit unsolicited execution notifications after receiver acceptance; local only, no hosted dispatch.
 
 ### Codex Status startup isolation（已啟動）
@@ -1036,3 +1037,11 @@ Development order
 
 External acceptance remains separately authorized and does not block the
 next local development stage.
+
+### M5 Local Final Closure
+
+Local implementation review is complete. Hosted Control Plane, upstream
+compatibility, macOS/Windows native acceptance, production resource policy
+and trust/deployment gates remain DEFERRED. Serialized remains the default.
+M6 local Terminal Toolkit receiver coordination follows this closure;
+hosted dispatch remains prohibited. Evidence: /tmp/tunnel-m5-local-final.YbiAcP21. Production NO-GO.
