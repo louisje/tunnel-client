@@ -1021,3 +1021,18 @@ Evidence: /tmp/tunnel-native-integration.SGQxuWFW
 
 These items do not block L6 conditional local development closure.
 Evidence: /tmp/tunnel-l6-closure.qNgkbZKS
+
+### L7 Conditional Final Closure
+
+Local development acceptance is complete. Independent production custody,
+host replacement, credential revocation and session draining, retained
+off-host backups and production resource policy remain DEFERRED. Production
+NO-GO. Evidence: /tmp/tunnel-l7-closure.cyCU2GMt
+
+Development order
+1. L7 conditional local closure.
+2. M5 local final review and closure, preserving hosted and platform gates.
+3. M6 Terminal Toolkit unsolicited execution notification integration.
+
+External acceptance remains separately authorized and does not block the
+next local development stage.

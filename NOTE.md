@@ -1180,3 +1180,23 @@ Local development closure is conditional on these documented exclusions.
 The regression covers the current working tree, including unrelated L7 work;
 the proposed L6 commit has not been tested in isolation. No commit or push
 has been made. Production NO-GO.
+
+### L7 Conditional Final Closure
+
+Local L7 development acceptance passed. The deployment inventory now includes
+the missing authority key-generation module, with isolated import and
+dependency-closure tests. Python (281 tests), Go and Go Race (-p=1) passed.
+23 prior evidence manifests were rechecked. Evidence: /tmp/tunnel-l7-closure.cyCU2GMt
+
+Deferred external acceptance
+- DEFERRED: independently administered production trust roots, identities,
+  protected deployment and resource/filesystem policy on the actual hosts.
+- DEFERRED: production credential provisioning, rotation and revocation,
+  including draining existing SSH sessions after revocation.
+- DEFERRED: independently retained off-host backups, physical host replacement
+  and recovery under the production access and custody policy.
+
+The isolated two-host drill and cross-UID checks passed locally. Production
+approval remains NO-GO. These external gates do not block local development
+closure. Atomic Commit awaits approval. Next is M5 local final review and
+closure, followed by M6 notification integration.

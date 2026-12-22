@@ -1482,3 +1482,18 @@ Production authority and release gates remain open. Full regression passed
 on the current working tree, which includes unrelated L7 changes. The
 proposed L6 commit has not been tested in isolation. Evidence: /tmp/tunnel-l6-closure.qNgkbZKS.
 Production NO-GO.
+
+### L7 conditional local closure
+
+The local authority, protected journal, bounded transport, witness rotation,
+and off-host recovery contracts passed isolated acceptance. Deployment
+inventory includes the complete local import closure and is checked using
+isolated Python. The two-host drill used a privileged test custodian.
+
+Independent production administration, physical host replacement, production
+credential lifecycle and SSH session draining, protected resource policy and
+independent backup retention remain deferred. Production remains NO-GO.
+
+The local development sequence is L7 conditional closure, M5 local final
+review, then M6 unsolicited execution notification integration. Hosted
+acceptance and production authorization remain separate. Evidence: /tmp/tunnel-l7-closure.cyCU2GMt.

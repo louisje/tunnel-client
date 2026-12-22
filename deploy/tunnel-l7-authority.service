@@ -1,0 +1,49 @@
+[Unit]
+Description=Tunnel Client L7 independent authority
+After=local-fs.target network-online.target
+RequiresMountsFor=/var/lib/tunnel-authority
+
+[Service]
+Type=exec
+User=tunnel-authority
+Group=tunnel-authority
+ExecStartPre=/usr/bin/sha256sum --check --strict /etc/tunnel-authority/code.sha256
+ExecStart=/usr/bin/python3 -I -B /opt/tunnel-authority/authority_service.py /etc/tunnel-authority/config.json
+LoadCredential=receipt.key:/etc/tunnel-authority/receipt.key
+LoadCredential=witness-ssh:/etc/tunnel-authority/witness-ssh
+StateDirectory=tunnel-authority
+StateDirectoryMode=0700
+RuntimeDirectory=tunnel-authority
+RuntimeDirectoryMode=0750
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+LimitCORE=0
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+MemoryAccounting=yes
+MemoryMax=256M
+MemorySwapMax=0
+TasksAccounting=yes
+TasksMax=32
+CPUAccounting=yes
+CPUQuota=50%
+LimitNOFILE=128
+KillMode=control-group
+SendSIGKILL=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
