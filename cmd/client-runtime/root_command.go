@@ -22,7 +22,13 @@ func newRootCommand(lookupEnv func(string) (string, bool), stdout, stderr io.Wri
 		Run: func(cmd *cobra.Command, lookupEnv runtimecli.LookupEnv) error {
 			cfg, err := runtimeconfig.LoadFromFlagSet(cmd.Flags(), lookupEnv)
 			if err != nil {
+				if runtimecli.EffectiveConfigRequested(cmd.Flags()) {
+					return runtimecli.EffectiveConfigLoadError()
+				}
 				return fmt.Errorf("configure tunnel-client runtime: %w", err)
+			}
+			if runtimecli.EffectiveConfigRequested(cmd.Flags()) {
+				return runtimecli.WriteEffectiveConfig(cmd.OutOrStdout(), cfg.Runtime, cfg.MCP, runtimeconfig.FlavorRuntime)
 			}
 			app := runtimeapp.New(cfg,
 				fx.Provide(func() io.Writer { return cmd.OutOrStdout() }),

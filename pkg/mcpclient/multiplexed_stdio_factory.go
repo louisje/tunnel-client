@@ -172,3 +172,6 @@ func NewMultiplexedStdioForwardingTransport(transport mcp.Transport, limit int, 
 	}, OnStop: func(context.Context) error { cancel(); f.Close(); return nil }})
 	return f, nil
 }
+
+// JSONRPCResponseLimit bounds encoded terminal replies for this experimental transport.
+func (f *multiplexedStdioFactory) JSONRPCResponseLimit() int { return multiplexedResponseLimit }

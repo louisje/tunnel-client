@@ -1,12 +1,15 @@
 package e2e_test
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/openai/tunnel-client/pkg/config"
 	"github.com/openai/tunnel-client/pkg/controlplane/wiretypes"
+	"github.com/openai/tunnel-client/pkg/healthstate"
 	harnesspkg "github.com/openai/tunnel-client/testsupport/e2e"
 	"github.com/openai/tunnel-client/testsupport/mockmcpserver"
 	"github.com/openai/tunnel-client/testsupport/mocktunnelservice"
@@ -205,7 +209,7 @@ func TestHarnessStdioInitializationGuardClassifiesRequestsIndependentlyOfChild(t
 	}, "tools/call\n")
 }
 
-func runStdioInitializationGuardScenario(t *testing.T, sendInitializedNotification, childRequiresInitialization bool, commands []mocktunnelservice.CommandResponse, wantMessages string) {
+func runStdioInitializationGuardScenario(t *testing.T, sendInitializedNotification, childRequiresInitialization bool, commands []mocktunnelservice.CommandResponse, wantMessages string, modes ...string) {
 	t.Helper()
 
 	messageLog := t.TempDir() + "/stdio-messages.log"
@@ -214,13 +218,30 @@ func runStdioInitializationGuardScenario(t *testing.T, sendInitializedNotificati
 		commandArgs = append(commandArgs, "MOCK_MCP_REQUIRE_INITIALIZED=1")
 	}
 	commandArgs = append(commandArgs, mockmcpserver.StdioServerCommand(t)...)
+	opts := []mocktunnelservice.Option{}
+	if len(modes) > 0 && modes[0] == "multiplexed" {
+		for i := range commands {
+			var raw map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(commands[i].Command, &raw))
+			raw["shard_token"], _ = json.Marshal(fmt.Sprintf("guard-shard-%d", i))
+			var err error
+			commands[i].Command, err = json.Marshal(raw)
+			require.NoError(t, err)
+		}
+		opts = append(opts, mocktunnelservice.WithStrictShardMatching())
+	}
+	opts = append(opts, mocktunnelservice.WithCommandResponses(commands...))
 	h := harnesspkg.NewHarness(t,
 		harnesspkg.WithMCPCommand(commandArgs),
 		harnesspkg.WithScenarioTimeout(3*time.Second),
 		harnesspkg.WithClientConfig(func(cfg *config.Config) {
 			cfg.MCP.StdioSendInitializedNotification = sendInitializedNotification
+			if len(modes) != 0 {
+				cfg.MCP.StdioForwardingMode = modes[0]
+				cfg.MCP.MaxConcurrentRequests = 1
+			}
 		}),
-		harnesspkg.WithControlPlaneOptions(mocktunnelservice.WithCommandResponses(commands...)),
+		harnesspkg.WithControlPlaneOptions(opts...),
 	)
 	h.ExecuteScenarious(t)
 
@@ -531,7 +552,7 @@ func TestHarnessStdioResponseDeadlineKeepsServingAfterTimedOutRequest(t *testing
 	}
 }
 
-func runSimpleToolScenarioWithCommand(t *testing.T, commandArgs []string) {
+func runSimpleToolScenarioWithCommand(t *testing.T, commandArgs []string, extra ...harnesspkg.HarnessOption) {
 	t.Helper()
 
 	const (
@@ -589,7 +610,7 @@ func runSimpleToolScenarioWithCommand(t *testing.T, commandArgs []string) {
 		),
 	}
 
-	h := harnesspkg.NewHarness(t, options...)
+	h := harnesspkg.NewHarness(t, append(options, extra...)...)
 	h.ExecuteScenarious(t)
 
 	matched := h.ControlPlane.ReceivedResponses(mocktunnelservice.ResponseMatchMatched)
@@ -611,6 +632,7 @@ func runSimpleToolScenarioWithCommand(t *testing.T, commandArgs []string) {
 		t.Fatalf("tool response for %s not recorded", toolRequestID)
 	}
 	var rpcPayload struct {
+		ID     string `json:"id"`
 		Result struct {
 			StructuredContent map[string]any `json:"structuredContent"`
 		} `json:"result"`
@@ -618,6 +640,7 @@ func runSimpleToolScenarioWithCommand(t *testing.T, commandArgs []string) {
 	if err := json.Unmarshal(toolResponse.JSONResponse, &rpcPayload); err != nil {
 		t.Fatalf("decode tool response payload: %v", err)
 	}
+	require.Equal(t, callID, rpcPayload.ID)
 	msg, _ := rpcPayload.Result.StructuredContent["message"].(string)
 	expectedMessage := fmt.Sprintf("hello %s", userName)
 	if msg != expectedMessage {
@@ -637,4 +660,500 @@ func withResponseTimeout(t testing.TB, command json.RawMessage, timeout string) 
 		t.Fatalf("encode command payload: %v", err)
 	}
 	return encoded
+}
+
+// Exercise the production Fx graph and physical child, distinguishing the
+// selected forwarding implementation by the actual downstream JSON-RPC ID.
+func TestHarnessStdioRealFxModeSelection(t *testing.T) {
+	for _, mode := range []string{"", "serialized", "multiplexed"} {
+		name := mode
+		if name == "" {
+			name = "default"
+		}
+		t.Run(name, func(t *testing.T) {
+			raw := filepath.Join(t.TempDir(), "raw.jsonl")
+			pid := filepath.Join(t.TempDir(), "pid")
+			args := append([]string{"env", "MOCK_MCP_RAW_MESSAGE_LOG=" + raw, "MOCK_MCP_PID_LOG=" + pid}, mockmcpserver.StdioServerCommand(t)...)
+			runSimpleToolScenarioWithCommand(t, args, harnesspkg.WithClientConfig(func(cfg *config.Config) {
+				if mode != "" {
+					cfg.MCP.StdioForwardingMode = mode
+				}
+				cfg.MCP.MaxConcurrentRequests = 1
+			}))
+			data, err := os.ReadFile(raw)
+			require.NoError(t, err)
+			calls := 0
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var request struct {
+					Method string `json:"method"`
+					ID     string `json:"id"`
+				}
+				var envelope map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal([]byte(line), &envelope))
+				if string(envelope["method"]) != `"tools/call"` {
+					continue
+				}
+				require.NoError(t, json.Unmarshal([]byte(line), &request))
+				calls++
+				if mode == "multiplexed" {
+					require.True(t, strings.HasPrefix(request.ID, "mux-"), request.ID)
+				} else {
+					require.Equal(t, "tool-1", request.ID)
+				}
+			}
+			require.Equal(t, 1, calls)
+			pids, err := os.ReadFile(pid)
+			require.NoError(t, err)
+			require.Len(t, strings.Fields(string(pids)), 1)
+		})
+	}
+}
+
+func TestHarnessStdioRealFxInitialization(t *testing.T) {
+	for _, shim := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shim_%t", shim), func(t *testing.T) {
+			commands := []mocktunnelservice.CommandResponse{
+				stdioGuardToolCommand(t, "before-initialize", false, http.StatusConflict),
+				stdioGuardInitializeCommand(t),
+			}
+			if !shim {
+				commands = append(commands, stdioGuardToolCommand(t, "before-initialized", false, http.StatusConflict), stdioGuardInitializedCommand(t))
+			}
+			commands = append(commands, stdioGuardToolCommand(t, "after-initialized", false, http.StatusOK))
+			runStdioInitializationGuardScenario(t, shim, true, commands, "initialize\nnotifications/initialized\ntools/call\n", "multiplexed")
+		})
+	}
+	t.Run("modern-does-not-open-legacy-gate", func(t *testing.T) {
+		runStdioInitializationGuardScenario(t, false, false, []mocktunnelservice.CommandResponse{
+			stdioGuardToolCommand(t, "modern", true, http.StatusOK),
+			stdioGuardToolCommand(t, "legacy", false, http.StatusConflict),
+		}, "tools/call\n", "multiplexed")
+	})
+}
+
+// The child cannot reply to the first request until the second reaches its
+// stdin. This proves overlap without sleeps or timing-based assertions.
+func TestHarnessStdioRealFxConcurrentRouting(t *testing.T)  { runRealFxConcurrentRouting(t, false) }
+func TestHarnessStdioRealFxActiveCancellation(t *testing.T) { runRealFxConcurrentRouting(t, true) }
+func TestHarnessStdioRealFxConcurrentPreservation(t *testing.T) {
+	runRealFxConcurrentRouting(t, false, true)
+}
+
+func TestHarnessStdioRealFxOversizedRestoredResponse(t *testing.T) {
+	runRealFxConcurrentRouting(t, false, false, true)
+}
+
+func TestHarnessStdioRealFxLogicalOverflowRecovery(t *testing.T) {
+	runRealFxConcurrentRouting(t, false, false, true, false, false, true)
+}
+
+func TestHarnessStdioRealFxWarningAck(t *testing.T) {
+	runRealFxConcurrentRouting(t, false, false, false, true, true)
+}
+
+func TestHarnessStdioRealFxProgressOrdering(t *testing.T) {
+	runRealFxConcurrentRouting(t, false, false, false, true)
+}
+
+func runRealFxConcurrentRouting(t *testing.T, cancelPending bool, preservation ...bool) {
+	preserve := len(preservation) > 0 && preservation[0]
+	oversized := len(preservation) > 1 && preservation[1]
+	progress := len(preservation) > 2 && preservation[2]
+	warning := len(preservation) > 3 && preservation[3]
+	recovery := len(preservation) > 4 && preservation[4]
+	recoveredAfter := make(chan struct{})
+	originalID := strings.Repeat("b", 4096)
+	raw := filepath.Join(t.TempDir(), "requests.jsonl")
+	gate, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer gate.Close()
+	released := make(chan struct{})
+	go func() {
+		c, e := gate.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		<-released
+		_, _ = c.Write([]byte{1})
+	}()
+	defer func() {
+		select {
+		case <-released:
+		default:
+			close(released)
+		}
+	}()
+	betaPosted := make(chan struct{})
+	commands := make([]mocktunnelservice.CommandResponse, 0, 3)
+	for _, name := range []string{"alpha", "beta"} {
+		payload := json.RawMessage(fmt.Sprintf(`{"jsonrpc":"2.0","id":"shared","method":"tools/call","params":{"name":"echo","arguments":{"name":%q},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"}}}}`, name))
+		if progress {
+			payload = json.RawMessage(strings.Replace(string(payload), `"_meta":{`, `"_meta":{"progressToken":"shared-token",`, 1))
+		}
+		if oversized && name == "beta" {
+			payload = json.RawMessage(strings.Replace(string(payload), `"id":"shared"`, fmt.Sprintf(`"id":%q`, originalID), 1))
+		}
+		commands = append(commands, mocktunnelservice.CommandResponse{Command: mocktunnelservice.NewCommand(name, payload, http.Header{"Mcp-Session-Id": []string{name}}), ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: name, Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+			require.Equal(tb, http.StatusOK, r.ResponseCode)
+			if recovery && name == "alpha" {
+				defer close(recoveredAfter)
+			}
+			if name == "beta" {
+				if cancelPending {
+					defer close(betaPosted)
+				} else {
+					defer close(released)
+				}
+			}
+			if oversized && name == "beta" {
+				var response struct {
+					ID     string
+					Result json.RawMessage
+					Error  *struct {
+						Message string
+						Code    int
+					}
+				}
+				require.NoError(tb, json.Unmarshal(r.JSONResponse, &response))
+				require.Equal(tb, originalID, response.ID)
+				require.Empty(tb, response.Result)
+				require.NotNil(tb, response.Error)
+				require.Contains(tb, response.Error.Message, "mailbox size limit")
+			} else if preserve && name == "beta" {
+				require.JSONEq(tb, `{"jsonrpc":"2.0","id":"shared","error":{"code":-32017,"message":"beta failure","data":{"nested":{"values":[1,null,true,"beta"]}}}}`, string(r.JSONResponse))
+			} else {
+				require.JSONEq(tb, fmt.Sprintf(`{"jsonrpc":"2.0","id":"shared","result":{"structuredContent":{"message":%q}}}`, name), string(r.JSONResponse))
+			}
+		}}}})
+		if warning {
+			commands[len(commands)-1].Command = withResponseTimeout(t, commands[len(commands)-1].Command, "12s")
+		}
+		if progress {
+			slot := &commands[len(commands)-1]
+			slot.ExpectedResponses = append([]mocktunnelservice.ExpectedResponse{{RequestID: name, Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+				require.Equal(tb, http.StatusOK, r.ResponseCode)
+				require.Equal(tb, string(wiretypes.ResponsePayloadJSONRPCNotify), r.ResponseType)
+				require.JSONEq(tb, fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"shared-token","progress":1,"message":%q}}`, name), string(r.JSONResponse))
+			}}}, slot.ExpectedResponses...)
+		}
+	}
+	if recovery {
+		payload := json.RawMessage(`{"jsonrpc":"2.0","id":"shared","method":"tools/call","params":{"name":"echo","arguments":{"name":"gamma"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"}}}}`)
+		commands = append(commands, mocktunnelservice.CommandResponse{DeliverAfter: recoveredAfter, Command: mocktunnelservice.NewCommand("gamma", payload, nil), ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: "gamma", Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+			require.Equal(tb, http.StatusOK, r.ResponseCode)
+			require.JSONEq(tb, `{"jsonrpc":"2.0","id":"shared","result":{"structuredContent":{"message":"gamma"}}}`, string(r.JSONResponse))
+		}}}})
+	}
+
+	if cancelPending {
+		commands = append(commands, mocktunnelservice.CommandResponse{
+			DeliverAfter: betaPosted,
+			Command:      mocktunnelservice.NewCommand("cancel", json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"shared"}}`), http.Header{"Mcp-Session-Id": []string{"beta"}}),
+			ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: "cancel", Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+				defer close(released)
+				require.Equal(tb, http.StatusBadGateway, r.ResponseCode)
+				require.Equal(tb, string(wiretypes.ResponsePayloadNotifyAck), r.ResponseType)
+				require.Empty(tb, r.JSONResponse)
+			}}},
+		})
+	}
+	for i := range commands {
+		var envelope map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(commands[i].Command, &envelope))
+		token, err := json.Marshal(fmt.Sprintf("opaque-shard-%d", i))
+		require.NoError(t, err)
+		envelope["shard_token"] = token
+		commands[i].Command, err = json.Marshal(envelope)
+		require.NoError(t, err)
+	}
+	childArgs := []string{os.Args[0], "-test.run=^TestRealFxConcurrentChild$", "--", raw, gate.Addr().String()}
+	if warning {
+		childArgs[1] = "-test.run=^TestRealFxWarningChild$"
+	} else if progress {
+		childArgs[1] = "-test.run=^TestRealFxProgressChild$"
+	} else if oversized {
+		childArgs[1] = "-test.run=^TestRealFxOversizedChild$"
+	} else if preserve {
+		childArgs[1] = "-test.run=^TestRealFxPreservationChild$"
+	}
+	opts := []harnesspkg.HarnessOption{harnesspkg.WithMCPCommand(childArgs)}
+	if warning {
+		opts = append(opts, harnesspkg.WithScenarioTimeout(8*time.Second))
+	}
+	opts = append(opts, harnesspkg.WithClientConfig(func(cfg *config.Config) {
+		cfg.MCP.StdioForwardingMode = "multiplexed"
+		cfg.MCP.MaxConcurrentRequests = 2
+	}), harnesspkg.WithControlPlaneOptions(mocktunnelservice.WithConcurrentCommands(), mocktunnelservice.WithStrictShardMatching(), mocktunnelservice.WithCommandResponses(commands...)))
+	h := harnesspkg.NewHarness(t, opts...)
+	h.ExecuteScenarious(t)
+	data, err := os.ReadFile(raw)
+	require.NoError(t, err)
+	var order []string
+	var ids []string
+	var pids []int
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var r struct {
+			ID     string
+			PID    int
+			Params struct{ Arguments struct{ Name string } }
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &r))
+		order = append(order, r.Params.Arguments.Name)
+		ids = append(ids, r.ID)
+		pids = append(pids, r.PID)
+	}
+	if recovery {
+		require.Len(t, order, 3)
+		require.Positive(t, pids[0])
+		require.Equal(t, pids[0], pids[1])
+		require.Equal(t, pids[0], pids[2])
+		require.Equal(t, "gamma", order[2])
+		require.NotEqual(t, ids[2], ids[0])
+		require.NotEqual(t, ids[2], ids[1])
+		order = order[:2]
+	}
+	require.ElementsMatch(t, []string{"alpha", "beta"}, order)
+	require.NotEqual(t, ids[0], ids[1])
+	for _, id := range ids {
+		require.True(t, strings.HasPrefix(id, "mux-"))
+	}
+	require.Empty(t, h.ControlPlane.ReceivedResponses(mocktunnelservice.ResponseMatchUnexpected))
+	replies := h.ControlPlane.ReceivedResponses(mocktunnelservice.ResponseMatchMatched)
+	if recovery {
+		require.Len(t, replies, 3)
+		require.Equal(t, "gamma", replies[2].RequestID)
+		replies = replies[:2]
+	}
+	if cancelPending {
+		require.Len(t, replies, 3)
+		require.Equal(t, "cancel", replies[1].RequestID)
+	} else if progress {
+		require.Len(t, replies, 4)
+		require.Equal(t, "beta", replies[1].RequestID)
+		require.Equal(t, "alpha", replies[2].RequestID)
+	} else {
+		require.Len(t, replies, 2)
+	}
+	// Alpha cannot be emitted until the beta POST has been observed.
+	require.Equal(t, "beta", replies[0].RequestID)
+	require.Equal(t, "alpha", replies[len(replies)-1].RequestID)
+}
+func TestRealFxConcurrentChild(t *testing.T)   { runRealFxConcurrentChild(false, false, false, false) }
+func TestRealFxPreservationChild(t *testing.T) { runRealFxConcurrentChild(true, false, false, false) }
+func TestRealFxOversizedChild(t *testing.T)    { runRealFxConcurrentChild(false, true, false, false) }
+func TestRealFxProgressChild(t *testing.T)     { runRealFxConcurrentChild(false, false, true, false) }
+func TestRealFxWarningChild(t *testing.T)      { runRealFxConcurrentChild(false, false, true, true) }
+func runRealFxConcurrentChild(preserve, oversized, progress, warning bool) {
+	if len(os.Args) < 3 || os.Args[len(os.Args)-3] != "--" {
+		return
+	}
+	file, err := os.OpenFile(os.Args[len(os.Args)-2], os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		os.Exit(2)
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	type request struct {
+		ID     string
+		Method string
+		Params struct {
+			Arguments struct{ Name string }
+			RequestID string `json:"requestId"`
+		}
+	}
+	var requests []request
+	warnings := map[string]bool{}
+	for scanner.Scan() {
+		var r request
+		if json.Unmarshal(scanner.Bytes(), &r) != nil {
+			os.Exit(3)
+		}
+		if warning && r.Method == "notifications/tunnel/response_timeout_warning" {
+			warnings[r.Params.RequestID] = true
+			fmt.Printf(`{"jsonrpc":"2.0","method":"notifications/tunnel/response_timeout_ack","params":{"requestId":%q}}`+"\n", r.Params.RequestID)
+		} else {
+			var record map[string]json.RawMessage
+			if json.Unmarshal(scanner.Bytes(), &record) != nil {
+				os.Exit(3)
+			}
+			record["pid"], _ = json.Marshal(os.Getpid())
+			line, e := json.Marshal(record)
+			if e != nil {
+				os.Exit(3)
+			}
+			if _, err = file.Write(append(line, '\n')); err != nil {
+				os.Exit(4)
+			}
+			if oversized && r.Params.Arguments.Name == "gamma" {
+				fmt.Printf(`{"jsonrpc":"2.0","id":%q,"result":{"structuredContent":{"message":"gamma"}}}`+"\n", r.ID)
+				continue
+			}
+			requests = append(requests, r)
+		}
+		if len(requests) == 2 && (!warning || (warnings[requests[0].ID] && warnings[requests[1].ID])) {
+			for _, name := range []string{"beta", "alpha"} {
+				if name == "alpha" {
+					c, e := net.Dial("tcp", os.Args[len(os.Args)-1])
+					if e != nil {
+						os.Exit(5)
+					}
+					_, e = c.Read(make([]byte, 1))
+					c.Close()
+					if e != nil {
+						os.Exit(6)
+					}
+				}
+				for _, r := range requests {
+					if r.Params.Arguments.Name == name {
+						if progress {
+							fmt.Printf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%q,"progress":1,"message":%q}}`+"\n", r.ID, name)
+						}
+						if oversized && name == "beta" {
+							fmt.Printf(`{"jsonrpc":"2.0","id":%q,"result":"%s"}`+"\n", r.ID, strings.Repeat("x", 16*1024*1024-128))
+						} else if preserve && name == "beta" {
+							fmt.Printf(`{"jsonrpc":"2.0","id":%q,"error":{"code":-32017,"message":"beta failure","data":{"nested":{"values":[1,null,true,"beta"]}}}}`+"\n", r.ID)
+						} else {
+							fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%q,\"result\":{\"structuredContent\":{\"message\":%q}}}\n", r.ID, name)
+						}
+					}
+				}
+			}
+			requests = nil
+		}
+	}
+	file.Close()
+	os.Exit(0)
+}
+
+func TestHarnessStdioRealFxCancellationAck(t *testing.T) {
+	for _, session := range []string{"owner", "other"} {
+		t.Run(session, func(t *testing.T) {
+			cancel := mocktunnelservice.CommandResponse{
+				Command: mocktunnelservice.NewCommand("cancel", json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"tool-1"}}`), http.Header{"Mcp-Session-Id": []string{session}}),
+				ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: "cancel", Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+					require.Equal(tb, http.StatusBadGateway, r.ResponseCode)
+					require.Equal(tb, string(wiretypes.ResponsePayloadNotifyAck), r.ResponseType)
+					require.Empty(tb, r.JSONResponse)
+				}}},
+			}
+			before := stdioGuardToolCommand(t, "before-cancel", true, http.StatusOK)
+			after := stdioGuardToolCommand(t, "after-cancel", true, http.StatusOK)
+			for _, cmd := range []*mocktunnelservice.CommandResponse{&before, &after} {
+				var raw map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(cmd.Command, &raw))
+				raw["headers"] = json.RawMessage(`{"Mcp-Session-Id":["owner"]}`)
+				cmd.Command, _ = json.Marshal(raw)
+			}
+			runStdioInitializationGuardScenario(t, false, false, []mocktunnelservice.CommandResponse{
+				before, cancel, after,
+			}, "tools/call\ntools/call\n", "multiplexed")
+		})
+	}
+}
+
+func TestHarnessStdioRealFxSaturation(t *testing.T) {
+	gate, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer gate.Close()
+	raw := filepath.Join(t.TempDir(), "requests")
+	commands := []mocktunnelservice.CommandResponse{}
+	for _, name := range []string{"alpha", "beta", "gamma"} {
+		payload := json.RawMessage(fmt.Sprintf(`{"jsonrpc":"2.0","id":"shared","method":"tools/call","params":{"name":"echo","arguments":{"name":%q},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"}}}}`, name))
+		commands = append(commands, mocktunnelservice.CommandResponse{Command: mocktunnelservice.NewCommand(name, payload, nil), ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: name, Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+			require.Equal(tb, http.StatusOK, r.ResponseCode)
+			require.JSONEq(tb, fmt.Sprintf(`{"jsonrpc":"2.0","id":"shared","result":{"structuredContent":{"message":%q}}}`, name), string(r.JSONResponse))
+		}}}})
+	}
+	h := harnesspkg.NewHarness(t, harnesspkg.WithMCPCommand([]string{os.Args[0], "-test.run=^TestRealFxSaturationChild$", "--", raw, gate.Addr().String()}), harnesspkg.WithClientConfig(func(cfg *config.Config) {
+		cfg.MCP.StdioForwardingMode = "multiplexed"
+		cfg.MCP.MaxConcurrentRequests = 2
+	}), harnesspkg.WithControlPlaneOptions(mocktunnelservice.WithConcurrentCommands(), mocktunnelservice.WithCommandResponses(commands...)), harnesspkg.WithAfterClientStart(func(h *harnesspkg.Harness) {
+		require.NoError(t, gate.(*net.TCPListener).SetDeadline(time.Now().Add(time.Second)))
+		c, e := gate.Accept()
+		require.NoError(t, e)
+		defer c.Close()
+		require.Eventually(t, func() bool {
+			d := h.DispatcherHealth.Snapshot(time.Now()).Details.(healthstate.DispatcherDetails)
+			q := h.QueueHealth.Snapshot(time.Now()).Details.(healthstate.QueueDetails)
+			return d.Active == 2 && d.PoolLimit == 2 && d.Completed == 0 && q.Dequeued >= 3
+		}, time.Second, time.Millisecond)
+		data, e := os.ReadFile(raw)
+		require.NoError(t, e)
+		require.Len(t, strings.Fields(string(data)), 2)
+		_, e = c.Write([]byte{1})
+		require.NoError(t, e)
+	}))
+	h.ExecuteScenarious(t)
+	data, err := os.ReadFile(raw)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"alpha", "beta", "gamma"}, strings.Fields(string(data)))
+	require.Len(t, h.ControlPlane.ReceivedResponses(mocktunnelservice.ResponseMatchMatched), 3)
+}
+
+func TestRealFxSaturationChild(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[len(os.Args)-3] != "--" {
+		return
+	}
+	f, e := os.Create(os.Args[len(os.Args)-2])
+	if e != nil {
+		os.Exit(2)
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	type request struct {
+		ID     string
+		Params struct{ Arguments struct{ Name string } }
+	}
+	var pending []request
+	for scanner.Scan() {
+		var r request
+		if json.Unmarshal(scanner.Bytes(), &r) != nil {
+			os.Exit(3)
+		}
+		fmt.Fprintln(f, r.Params.Arguments.Name)
+		pending = append(pending, r)
+		if len(pending) == 1 && r.Params.Arguments.Name != "gamma" {
+			continue
+		}
+		if len(pending) == 2 {
+			c, e := net.Dial("tcp", os.Args[len(os.Args)-1])
+			if e != nil {
+				os.Exit(4)
+			}
+			_, e = c.Read(make([]byte, 1))
+			c.Close()
+			if e != nil {
+				os.Exit(5)
+			}
+		}
+		for _, r := range pending {
+			fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%q,\"result\":{\"structuredContent\":{\"message\":%q}}}\n", r.ID, r.Params.Arguments.Name)
+		}
+		pending = nil
+	}
+	f.Close()
+	os.Exit(0)
+}
+
+func TestHarnessStdioRealFxActiveShutdown(t *testing.T) {
+	raw := filepath.Join(t.TempDir(), "invocations")
+	cmd := stdioGuardToolCommand(t, "pending-shutdown", true, http.StatusOK)
+	cmd.ExpectedResponses = nil
+	cmd.NoResponseExpected = true
+	args := append([]string{"env", "MOCK_MCP_INVOCATION_LOG=" + raw, "MOCK_MCP_DROP_RESPONSE_NAME=Ada"}, mockmcpserver.StdioServerCommand(t)...)
+	h := harnesspkg.NewHarness(t, harnesspkg.WithMCPCommand(args), harnesspkg.WithClientConfig(func(cfg *config.Config) {
+		cfg.MCP.StdioForwardingMode = "multiplexed"
+		cfg.MCP.MaxConcurrentRequests = 1
+	}), harnesspkg.WithControlPlaneOptions(mocktunnelservice.WithCommandResponses(cmd)), harnesspkg.WithBeforeClientStop(func(h *harnesspkg.Harness) {
+		require.Eventually(t, func() bool {
+			b, e := os.ReadFile(raw)
+			d := h.DispatcherHealth.Snapshot(time.Now()).Details.(healthstate.DispatcherDetails)
+			return e == nil && len(b) > 0 && d.Active == 1 && d.Completed == 0
+		}, time.Second, time.Millisecond)
+	}))
+	h.ExecuteScenarious(t)
+	d := h.DispatcherHealth.Snapshot(time.Now()).Details.(healthstate.DispatcherDetails)
+	require.Zero(t, d.Active)
+	require.False(t, d.Accepting)
+	require.EqualValues(t, 1, d.Completed)
+	require.Empty(t, h.ControlPlane.ReceivedResponses(mocktunnelservice.ResponseMatchMatched))
 }

@@ -129,10 +129,17 @@ func TestMultiplexedLocalLogRedaction(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	r.routeNotification(&jsonrpc.Request{Method: "notifications/terminal-toolkit/execution", Params: []byte(`{"secret":"private-token"}`)})
 	r.routeNotification(&jsonrpc.Request{Method: "notifications/terminal-toolkit/private-token"})
+	used, _, _ := r.budget.snapshot()
+	require.Equal(t, int64(len("notifications/terminal-toolkit/execution")), used)
 	// Wait for the actual log write, not merely mailbox dequeue.
 	done := make(chan struct{})
 	go func() { r.consumeLocalNotifications(logger); close(done) }()
 	require.Eventually(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.idleLogged == 1 }, time.Second, time.Millisecond)
+	used, _, _ = r.budget.snapshot()
+	require.Zero(t, used)
+	r.mu.Lock()
+	require.Empty(t, r.notificationLeases)
+	r.mu.Unlock()
 	r.Close()
 	<-done
 	require.Contains(t, buf.String(), "notifications/terminal-toolkit/execution")
@@ -270,5 +277,119 @@ func TestMultiplexedBlockedLoggerShutdown(t *testing.T) {
 	case <-called:
 		t.Fatal("second blocked write admitted")
 	default:
+	}
+}
+
+func TestMultiplexedNotificationRestoredSizeLimit(t *testing.T) {
+	id, e := jsonrpc.MakeID("mux-1")
+	require.NoError(t, e)
+	original, e := jsonrpc.MakeID(strings.Repeat("x", multiplexedNotificationMaxBytes))
+	require.NoError(t, e)
+	token, e := json.Marshal(original.Raw())
+	require.NoError(t, e)
+	p := &multiplexedPending{original: original, progressToken: token, warningPending: true, notifications: make(chan *jsonrpc.Request, 8)}
+	r := &multiplexedRouter{budget: newMultiplexedMemoryBudget(multiplexedMemoryBudgetBytes), pending: map[jsonrpc.ID]*multiplexedPending{id: p}}
+	r.routeNotification(&jsonrpc.Request{Method: "notifications/progress", Params: []byte(`{"progressToken":"mux-1","progress":1}`)})
+	r.routeNotification(&jsonrpc.Request{Method: "notifications/tunnel/response_timeout_ack", Params: []byte(`{"requestId":"mux-1"}`)})
+	require.Empty(t, p.notifications)
+	require.EqualValues(t, 2, r.notificationDrops)
+	p.progressToken = []byte(`"small"`)
+	r.routeNotification(&jsonrpc.Request{Method: "notifications/progress", Params: []byte(`{"progressToken":"mux-1","progress":2}`)})
+	require.Len(t, p.notifications, 1)
+}
+
+func TestMultiplexedWarningTransientReservation(t *testing.T) {
+	b := newMultiplexedMemoryBudget(8)
+	c := &multiplexedForwardingConnection{router: &multiplexedRouter{budget: b}}
+	require.ErrorIs(t, c.SendResponseTimeoutWarning(context.Background(), []byte("12345")), ErrMultiplexedMemoryBudgetExceeded)
+	require.Error(t, c.SendResponseTimeoutWarning(context.Background(), []byte("bad")))
+	used, peak, _ := b.snapshot()
+	require.Zero(t, used)
+	require.EqualValues(t, 6, peak)
+}
+
+func TestMultiplexedNotificationExactBoundary(t *testing.T) {
+	id, _ := jsonrpc.MakeID("mux-1")
+	for _, delta := range []int{-1, 0, 1} {
+		original, _ := jsonrpc.MakeID(strings.Repeat("x", multiplexedNotificationMaxBytes-len(`{"requestId":""}`)+delta))
+		p := &multiplexedPending{original: original, warningPending: true, notifications: make(chan *jsonrpc.Request, 2)}
+		r := &multiplexedRouter{budget: newMultiplexedMemoryBudget(multiplexedMemoryBudgetBytes), pending: map[jsonrpc.ID]*multiplexedPending{id: p}}
+		n := &jsonrpc.Request{Method: "notifications/tunnel/response_timeout_ack", Params: []byte(`{"requestId":"mux-1"}`)}
+		r.routeNotification(n)
+		require.False(t, p.warningPending)
+		if delta <= 0 {
+			require.Len(t, p.notifications, 1)
+			got := <-p.notifications
+			require.Len(t, got.Params, multiplexedNotificationMaxBytes+delta)
+			r.releaseNotificationLocked(got)
+		} else {
+			require.Empty(t, p.notifications)
+		}
+		r.routeNotification(n)
+		require.Empty(t, p.notifications)
+		used, _, _ := r.budget.snapshot()
+		require.Zero(t, used)
+	}
+}
+
+func TestMultiplexedWarningPhysicalWriteReservation(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		id, _ := jsonrpc.MakeID("mux-1")
+		p := &multiplexedPending{}
+		b := newMultiplexedMemoryBudget(1024)
+		a, z := mcp.NewInMemoryTransports()
+		conn, e := a.Connect(ctx)
+		require.NoError(t, e)
+		peer, e := z.Connect(ctx)
+		require.NoError(t, e)
+		var writer mcp.Connection = conn
+		if fail {
+			writer = observationFailedWriter{conn}
+		}
+		r := &multiplexedRouter{ctx: ctx, cancel: cancel, conn: writer, budget: b, writeSlot: make(chan struct{}, 1), pending: map[jsonrpc.ID]*multiplexedPending{id: p}}
+		c := &multiplexedForwardingConnection{router: r, id: id, pending: p}
+		done := make(chan error, 1)
+		go func() { done <- c.SendResponseTimeoutWarning(ctx, []byte("{}")) }()
+		if !fail {
+			_, e = peer.Read(ctx)
+			require.NoError(t, e)
+		}
+		e = <-done
+		if fail {
+			require.Error(t, e)
+			require.False(t, p.warningPending)
+		} else {
+			require.NoError(t, e)
+			require.True(t, p.warningPending)
+		}
+		used, peak, _ := b.snapshot()
+		require.Zero(t, used)
+		require.EqualValues(t, 4, peak)
+		cancel()
+		conn.Close()
+		peer.Close()
+	}
+}
+
+func TestMultiplexedNotificationTransferExhaustion(t *testing.T) {
+	id, _ := jsonrpc.MakeID("mux-1")
+	original, _ := jsonrpc.MakeID("<")
+	method := "notifications/tunnel/response_timeout_ack"
+	lower := int64(len(method) + len(`{"requestId":"<"}`))
+	for _, capacity := range []int64{lower - 1, lower, lower + 5} {
+		p := &multiplexedPending{original: original, warningPending: true, notifications: make(chan *jsonrpc.Request, 1)}
+		r := &multiplexedRouter{budget: newMultiplexedMemoryBudget(capacity), pending: map[jsonrpc.ID]*multiplexedPending{id: p}}
+		r.routeNotification(&jsonrpc.Request{Method: method, Params: []byte(`{"requestId":"mux-1"}`)})
+		require.False(t, p.warningPending)
+		if capacity == lower+5 {
+			require.Len(t, p.notifications, 1)
+			r.releaseNotificationLocked(<-p.notifications)
+		} else {
+			require.Empty(t, p.notifications)
+			require.EqualValues(t, 1, r.notificationDrops)
+		}
+		used, _, _ := r.budget.snapshot()
+		require.Zero(t, used)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -98,6 +99,7 @@ func TestRuntimeCloudflaredRunCommandMatchesCanonicalCobraFlagSurface(t *testing
 
 	expected := &cobra.Command{Use: "run"}
 	runtimeconfig.RegisterFlags(expected.Flags(), runtimeconfig.FlavorRuntimeCloudflared)
+	runtimecli.RegisterEffectiveConfigFlag(expected.Flags())
 	expected.InitDefaultHelpFlag()
 
 	require.Equal(t, expected.Flags().FlagUsages(), run.Flags().FlagUsages())
@@ -160,4 +162,34 @@ func executeRuntimeCloudflaredCommand(t *testing.T, env map[string]string, args 
 	root.SetArgs(args)
 	err := root.Execute()
 	return stdout.String(), err
+}
+
+func TestRunEffectiveConfigEvidence(t *testing.T) {
+	env := map[string]string{"CONTROL_PLANE_TUNNEL_ID": "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "CONTROL_PLANE_API_KEY": "export-secret-token", "MCP_COMMAND": "nonexistent-evidence-probe hidden-argument", "MCP_STDIO_FORWARDING_MODE": "multiplexed"}
+	out, err := executeRuntimeCloudflaredCommand(t, env, "run", "--effective-config", "--mcp.max-concurrent-requests=7")
+	require.NoError(t, err)
+	var evidence struct {
+		Record json.RawMessage
+		SHA256 string
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &evidence))
+	r, err := runtimeconfig.VerifyEffectiveConfig(evidence.Record, evidence.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "runtime-cloudflared", string(r.Flavor))
+	require.Equal(t, "multiplexed", r.Mode)
+	require.Equal(t, "environment", r.ModeSource)
+	require.Equal(t, 7, r.MaxConcurrentRequests)
+	require.Equal(t, "cli", r.ConcurrencySource)
+	require.NotContains(t, out, "export-secret-token")
+	require.NotContains(t, out, "hidden-argument")
+	require.NotContains(t, out, "tunnel_aaaaaaaa")
+	again, err := executeRuntimeCloudflaredCommand(t, env, "run", "--effective-config", "--mcp.max-concurrent-requests=7")
+	require.NoError(t, err)
+	require.Equal(t, out, again)
+	env["MCP_STDIO_FORWARDING_MODE"] = "secret-invalid-mode"
+	out, err = executeRuntimeCloudflaredCommand(t, env, "run", "--effective-config")
+	require.Error(t, err)
+	require.Empty(t, out)
+	require.NotContains(t, err.Error(), "secret-invalid-mode")
+
 }

@@ -3,8 +3,11 @@ package mcpclient
 import (
 	"context"
 	"fmt"
+	"go.uber.org/fx"
+	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -373,4 +376,176 @@ func TestMultiplexedInitialInstallationClose(t *testing.T) {
 	c, err := f.Connect(ctx)
 	require.Nil(t, c)
 	require.ErrorContains(t, err, "factory closed")
+}
+
+func TestMultiplexedRealFxReaderLifecycle(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rollback_%t", fail), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			var child *stdioCommandTransport
+			var factory *multiplexedStdioFactory
+			var reader *multiplexedRouter
+			var waited chan struct{}
+			app := fx.New(fx.NopLogger, fx.Invoke(func(lc fx.Lifecycle, shutdown fx.Shutdowner) error {
+				child = newStdioCommandTransport(slog.New(slog.NewTextHandler(io.Discard, nil)), lc, shutdown)
+				raw, err := child.Transport(&runtimeconfig.MCPConfig{CommandArgs: []string{os.Args[0], "-test.run=^TestMessageDrivenBaselineChild$", "--", "message-driven"}})
+				if err != nil {
+					return err
+				}
+				f, err := NewMultiplexedStdioForwardingTransport(raw, 4, false)
+				if err != nil {
+					return err
+				}
+				factory = f.(*multiplexedStdioFactory)
+				lc.Append(fx.Hook{OnStart: func(context.Context) error {
+					factory.manager.mu.Lock()
+					reader = factory.manager.router
+					factory.manager.mu.Unlock()
+					child.mu.Lock()
+					waited = child.waitDone
+					child.mu.Unlock()
+					if fail {
+						return fmt.Errorf("fixture startup rollback")
+					}
+					return nil
+				}})
+				return nil
+			}))
+			require.NoError(t, app.Err())
+			err := app.Start(ctx)
+			if fail {
+				require.ErrorContains(t, err, "fixture startup rollback")
+			} else {
+				require.NoError(t, err)
+				defer app.Stop(ctx)
+				require.NotNil(t, reader)
+				_, err = child.Connect(ctx)
+				require.ErrorContains(t, err, "owned by multiplexer")
+				_, err = NewMultiplexedStdioForwardingTransport(child, 4, false)
+				require.Error(t, err)
+				require.NoError(t, app.Stop(ctx))
+			}
+			require.NotNil(t, reader)
+			select {
+			case <-reader.done:
+			default:
+				t.Fatal("reader not joined")
+			}
+			select {
+			case <-reader.consumerDone:
+			default:
+				t.Fatal("consumer not joined")
+			}
+			select {
+			case <-waited:
+			default:
+				t.Fatal("child wait not completed")
+			}
+		})
+	}
+}
+func TestMultiplexedRealFxChildStartFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var child *stdioCommandTransport
+	app := fx.New(fx.NopLogger, fx.Invoke(func(lc fx.Lifecycle, shutdown fx.Shutdowner) error {
+		child = newStdioCommandTransport(slog.New(slog.NewTextHandler(io.Discard, nil)), lc, shutdown)
+		raw, err := child.Transport(&runtimeconfig.MCPConfig{CommandArgs: []string{filepath.Join(t.TempDir(), "missing-executable")}})
+		if err != nil {
+			return err
+		}
+		_, err = NewMultiplexedStdioForwardingTransport(raw, 4, false)
+		return err
+	}))
+	require.NoError(t, app.Err())
+	require.ErrorContains(t, app.Start(ctx), "start stdio command")
+	require.False(t, child.started)
+	require.Nil(t, child.cmd.Process)
+	_, err := child.stdin.Write([]byte("test"))
+	require.Error(t, err)
+	_, err = child.stdout.Read(make([]byte, 1))
+	require.Error(t, err)
+}
+
+func TestMultiplexedRealFxActiveShutdown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	w := &lifecycleBlockedWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	defer close(w.release)
+	var child *stdioCommandTransport
+	var factory *multiplexedStdioFactory
+	app := fx.New(fx.NopLogger, fx.Invoke(func(lc fx.Lifecycle, shutdown fx.Shutdowner) error {
+		child = newStdioCommandTransport(slog.New(slog.NewTextHandler(w, nil)), lc, shutdown)
+		raw, e := child.Transport(&runtimeconfig.MCPConfig{CommandArgs: []string{os.Args[0], "-test.run=^TestRealFxShutdownChild$", "--", "shutdown"}})
+		if e != nil {
+			return e
+		}
+		f, e := NewMultiplexedStdioForwardingTransport(raw, 2, false)
+		if e != nil {
+			return e
+		}
+		factory = f.(*multiplexedStdioFactory)
+		return nil
+	}))
+	require.NoError(t, app.Err())
+	require.NoError(t, app.Start(ctx))
+	defer app.Stop(ctx)
+	lifecycleAwait(t, w.entered)
+	factory.manager.mu.Lock()
+	r := factory.manager.router
+	factory.manager.mu.Unlock()
+	child.mu.Lock()
+	waited := child.waitDone
+	child.mu.Unlock()
+	owner, stopOwner := context.WithCancel(ctx)
+	defer stopOwner()
+	c, e := factory.Connect(owner)
+	require.NoError(t, e)
+	defer c.Close()
+	id, e := jsonrpc.MakeID("pending")
+	require.NoError(t, e)
+	_, e = c.Write(owner, nil, &jsonrpc.Request{ID: id, Method: "tools/call", Params: []byte(`{"name":"fixture","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"}}}`)})
+	require.NoError(t, e)
+	r.mu.Lock()
+	n := len(r.pending)
+	r.mu.Unlock()
+	require.Equal(t, 1, n)
+	readDone := make(chan error, 1)
+	go func() { _, e := c.Read(owner); readDone <- e }()
+	require.NoError(t, app.Stop(ctx))
+	for _, ch := range []<-chan struct{}{r.done, r.consumerDone} {
+		select {
+		case <-ch:
+		default:
+			t.Fatal("router worker not joined")
+		}
+	}
+	select {
+	case <-waited:
+	default:
+		t.Fatal("child not reaped")
+	}
+	select {
+	case e := <-readDone:
+		require.Error(t, e)
+	case <-ctx.Done():
+		t.Fatal("pending read not released")
+	}
+	require.NoError(t, c.Close())
+	require.Empty(t, factory.manager.handles)
+	r.mu.Lock()
+	n = len(r.pending)
+	r.mu.Unlock()
+	require.Zero(t, n)
+	require.EqualValues(t, 1, w.calls.Load())
+}
+
+func TestRealFxShutdownChild(t *testing.T) {
+	if len(os.Args) != 4 || os.Args[3] != "shutdown" {
+		return
+	}
+	fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","method":"notifications/fixture"}`)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
 }

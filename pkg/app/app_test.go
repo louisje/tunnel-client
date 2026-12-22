@@ -13,6 +13,7 @@ import (
 
 	"github.com/openai/tunnel-client/pkg/config"
 	"github.com/openai/tunnel-client/pkg/runtimeapp"
+	cloudflaredapp "github.com/openai/tunnel-client/pkg/runtimeapp/cloudflared"
 	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 )
 
@@ -182,4 +183,36 @@ func TestRuntimeUpgradeCheckStartupTimeout(t *testing.T) {
 			t.Errorf("enforce=%t: got startup timeout %s, want %s", tc.enforce, got, tc.want)
 		}
 	}
+}
+
+func TestEffectiveConfigConsumerRejectsMutation(t *testing.T) {
+	lookup := func(k string) (string, bool) {
+		v, ok := map[string]string{"CONTROL_PLANE_TUNNEL_ID": "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "CONTROL_PLANE_API_KEY": "synthetic-key", "MCP_COMMAND": "echo"}[k]
+		return v, ok
+	}
+	full, err := config.Load(nil, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full.MCP.StdioForwardingMode = "multiplexed"
+	if err = New(full, fx.NopLogger).Err(); err == nil {
+		t.Fatal("full accepted changed mode")
+	}
+	runtime, err := runtimeconfig.Load(nil, runtimeconfig.FlavorRuntime, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.Runtime.EffectiveConfig.ModeSource = "cli"
+	if err = runtimeapp.New(runtime, fx.NopLogger).Err(); err == nil {
+		t.Fatal("runtime accepted forged source")
+	}
+	cloud, err := runtimeconfig.Load(nil, runtimeconfig.FlavorRuntimeCloudflared, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.MCP.StdioSendInitializedNotification = true
+	if err = cloudflaredapp.New(&runtimeconfig.CloudflaredConfig{Runtime: *cloud}, fx.NopLogger).Err(); err == nil {
+		t.Fatal("cloudflared accepted changed initialization policy")
+	}
+
 }

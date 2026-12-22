@@ -16,6 +16,7 @@ type multiplexedGenerationManager struct {
 	mu                         sync.Mutex
 	generation                 uint64
 	history                    *multiplexedHistory
+	budget                     *multiplexedMemoryBudget
 	logSlot                    chan struct{}
 	handles                    chan struct{}
 	router                     *multiplexedRouter
@@ -35,8 +36,14 @@ func (m *multiplexedGenerationManager) replace(ctx context.Context, generation u
 	if m.router != nil {
 		m.router.Close()
 	}
+	if m.budget == nil {
+		m.budget = newMultiplexedMemoryBudget(multiplexedMemoryBudgetBytes)
+	}
 	if m.history == nil {
 		m.history = newMultiplexedHistory(multiplexedHistoryLimit)
+	}
+	if m.generation == 0 {
+		m.history.budget = m.budget
 	}
 	if m.logSlot == nil {
 		m.logSlot = make(chan struct{}, 1)
@@ -48,6 +55,8 @@ func (m *multiplexedGenerationManager) replace(ctx context.Context, generation u
 		r.observation = m.observation
 		r.observationGeneration = m.observationGeneration
 		r.history = m.history
+		r.ownsHistory = false
+		r.budget = m.budget
 		r.logSlot = m.logSlot
 		r.handles = m.handles
 		r.requireInit = m.requireInit
@@ -74,6 +83,9 @@ func (m *multiplexedGenerationManager) Close() {
 	if m.router != nil {
 		m.router.Close()
 		m.router = nil
+	}
+	if m.history != nil {
+		m.history.Close()
 	}
 }
 

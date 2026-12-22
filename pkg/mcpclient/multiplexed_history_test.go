@@ -6,6 +6,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openai/tunnel-client/pkg/tunnelctx"
 	"github.com/stretchr/testify/require"
+	"sync"
 	"testing"
 	"time"
 )
@@ -128,4 +129,99 @@ func TestMultiplexedUnverifiedCancellationAcrossProcessRestart(t *testing.T) {
 		m.Close()
 		peer.Close()
 	}
+}
+
+func TestMultiplexedHistoryBudgetSeal(t *testing.T) {
+	b := newMultiplexedMemoryBudget(2 * multiplexedHistoryEntryBytes)
+	h := newMultiplexedHistory(10)
+	h.budget = b
+	defer h.Close()
+	a, e := jsonrpc.MakeID("a")
+	require.NoError(t, e)
+	c, e := jsonrpc.MakeID("c")
+	require.NoError(t, e)
+	require.True(t, h.reserve("owner", a))
+	filler, ok := b.tryReserve(multiplexedHistoryEntryBytes)
+	require.True(t, ok)
+	require.False(t, h.reserve("owner", c))
+	require.True(t, h.unambiguous("owner", a))
+	filler.release()
+	require.False(t, h.reserve("owner", c))
+	require.False(t, h.unambiguous("owner", c))
+	require.False(t, h.reserve("owner", a))
+	require.False(t, h.unambiguous("owner", a))
+	used, _, _ := b.snapshot()
+	require.Equal(t, multiplexedHistoryEntryBytes, used)
+	h.Close()
+	h.Close()
+	used, _, _ = b.snapshot()
+	require.Zero(t, used)
+	require.False(t, h.reserve("owner", a))
+}
+
+func TestMultiplexedHistoryBudgetManager(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b := newMultiplexedMemoryBudget(128)
+	m := &multiplexedGenerationManager{budget: b}
+	defer m.Close()
+	replace := func(gen uint64) {
+		a, z := mcp.NewInMemoryTransports()
+		conn, e := a.Connect(ctx)
+		require.NoError(t, e)
+		peer, e := z.Connect(ctx)
+		require.NoError(t, e)
+		t.Cleanup(func() { peer.Close() })
+		require.NoError(t, m.replace(ctx, gen, conn, 2))
+	}
+	replace(1)
+	h := m.history
+	id, e := jsonrpc.MakeID("same")
+	require.NoError(t, e)
+	require.True(t, h.reserve("owner", id))
+	m.childLost(1)
+	used, _, _ := b.snapshot()
+	require.Equal(t, multiplexedHistoryEntryBytes, used)
+	replace(2)
+	require.Same(t, h, m.router.history)
+	require.False(t, h.reserve("owner", id))
+	used, _, _ = b.snapshot()
+	require.Equal(t, multiplexedHistoryEntryBytes, used)
+	m.Close()
+	used, _, _ = b.snapshot()
+	require.Zero(t, used)
+	require.False(t, h.unambiguous("owner", id))
+}
+
+func TestMultiplexedHistoryBudgetConcurrent(t *testing.T) {
+	b := newMultiplexedMemoryBudget(33)
+	h := newMultiplexedHistory(10)
+	h.budget = b
+	id, e := jsonrpc.MakeID("same")
+	require.NoError(t, e)
+	var wg sync.WaitGroup
+	results := make(chan bool, 32)
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); results <- h.reserve("owner", id) }()
+	}
+	wg.Wait()
+	close(results)
+	admitted := 0
+	for ok := range results {
+		if ok {
+			admitted++
+		}
+	}
+	require.Equal(t, 1, admitted)
+	require.False(t, h.unambiguous("owner", id))
+	used, _, _ := b.snapshot()
+	require.EqualValues(t, 33, used)
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); h.Close(); h.reserve("owner", id) }()
+	}
+	wg.Wait()
+	used, _, _ = b.snapshot()
+	require.Zero(t, used)
 }

@@ -27,6 +27,9 @@ func Options(cfg *runtimeconfig.Config, opts ...fx.Option) []fx.Option {
 	}
 	resolved := *cfg
 	cfg = &resolved
+	if err := cfg.Runtime.ValidateEffectiveConfig(cfg.MCP, runtimeconfig.FlavorRuntime, runtimeconfig.FlavorRuntimeCloudflared); err != nil {
+		return append([]fx.Option{fx.Error(err)}, opts...)
+	}
 	cfg.ControlPlane.TraceContextEnabled = cfg.Tracing.Enabled
 	cfg.MCP.TraceContextEnabled = cfg.Tracing.Enabled
 	base := []fx.Option{

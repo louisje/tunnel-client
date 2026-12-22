@@ -1306,6 +1306,23 @@ func assertSharedRuntimeParity(t *testing.T, full *Config, runtime *runtimeconfi
 	wantTLSEvidence := tlsEvidence(want)
 	clearLoadedTLS(&got)
 	clearLoadedTLS(&want)
+	// The authority binds flavor, so compare policy parity separately from the pin.
+	if err := got.Runtime.ValidateEffectiveConfig(got.MCP, runtimeconfig.FlavorFull); err != nil {
+		t.Fatal(err)
+	}
+	if err := want.Runtime.ValidateEffectiveConfig(want.MCP, want.Runtime.EffectiveConfig.Flavor); err != nil {
+		t.Fatal(err)
+	}
+	a, b := got.Runtime.EffectiveConfig, want.Runtime.EffectiveConfig
+	a.Flavor = b.Flavor
+	if a != b {
+		t.Fatal("effective policy parity mismatch")
+	}
+	metadata := func(r runtimeconfig.RuntimeConfig) runtimeconfig.RuntimeConfig {
+		return runtimeconfig.RuntimeConfig{ConfigFile: r.ConfigFile, ConfigFileContents: r.ConfigFileContents, ProfileName: r.ProfileName, ProfilePath: r.ProfilePath, ProfileDir: r.ProfileDir, ProfileFile: r.ProfileFile}
+	}
+	got.Runtime = metadata(got.Runtime)
+	want.Runtime = metadata(want.Runtime)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("shared effective config differs:\nfull: %#v\nruntime: %#v", got, want)
 	}

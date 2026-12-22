@@ -90,6 +90,7 @@ type ForwardingWriteResult struct {
 type PreservedMCPError struct {
 	payload []byte
 	code    int64
+	lease   *multiplexedMemoryReservation
 }
 
 // NewPreservedMCPError constructs an opaque response after validating a target
@@ -99,6 +100,14 @@ func NewPreservedMCPError(payload []byte, code int64) *PreservedMCPError {
 	return &PreservedMCPError{
 		payload: append([]byte(nil), payload...),
 		code:    code,
+	}
+}
+
+// Release ends the accounted ownership of a locally generated preserved error.
+// Call after the final consumer finishes using Payload; idempotent.
+func (e *PreservedMCPError) Release() {
+	if e != nil {
+		e.lease.release()
 	}
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openai/tunnel-client/pkg/config"
+	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 	tctransport "github.com/openai/tunnel-client/pkg/transport"
 )
 
@@ -50,7 +52,7 @@ func TestRunHelpIsScoped(t *testing.T) {
 	require.NotContains(t, output, "Commands:")
 }
 
-func TestRunCommandAddsOnlyEmbeddedStubFlagsToFullConfigSurface(t *testing.T) {
+func TestRunCommandAddsOnlyDiagnosticAndEmbeddedStubFlagsToFullConfigSurface(t *testing.T) {
 	t.Parallel()
 
 	run := newRunCommand(func(string) (string, bool) { return "", false })
@@ -59,6 +61,7 @@ func TestRunCommandAddsOnlyEmbeddedStubFlagsToFullConfigSurface(t *testing.T) {
 
 	got := runCommandFlagNames(run.Flags())
 	want := append(runCommandFlagNames(fullConfigFlags),
+		"effective-config",
 		"embedded-mcp-listen-addr",
 		"embedded-mcp-server-name",
 		"embedded-mcp-server-version",
@@ -618,4 +621,45 @@ func runCommandFlagNames(fs *pflag.FlagSet) []string {
 	})
 	sort.Strings(names)
 	return names
+}
+
+func executeFullEvidenceCommand(t *testing.T, env map[string]string, args ...string) (string, error) {
+	t.Helper()
+	var b bytes.Buffer
+	root := newRootCommand(func(k string) (string, bool) { v, ok := env[k]; return v, ok }, &b, io.Discard)
+	root.SetArgs(args)
+	err := root.Execute()
+	return b.String(), err
+}
+
+func TestRunEffectiveConfigEvidence(t *testing.T) {
+	env := map[string]string{"CONTROL_PLANE_TUNNEL_ID": "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "CONTROL_PLANE_API_KEY": "export-secret-token", "MCP_COMMAND": "nonexistent-evidence-probe hidden-argument", "MCP_STDIO_FORWARDING_MODE": "multiplexed"}
+	out, err := executeFullEvidenceCommand(t, env, "run", "--effective-config", "--mcp.max-concurrent-requests=7")
+	require.NoError(t, err)
+	var evidence struct {
+		Record json.RawMessage
+		SHA256 string
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &evidence))
+	r, err := runtimeconfig.VerifyEffectiveConfig(evidence.Record, evidence.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "full", string(r.Flavor))
+	require.Equal(t, "multiplexed", r.Mode)
+	require.Equal(t, "environment", r.ModeSource)
+	require.Equal(t, 7, r.MaxConcurrentRequests)
+	require.Equal(t, "cli", r.ConcurrencySource)
+	require.NotContains(t, out, "export-secret-token")
+	require.NotContains(t, out, "hidden-argument")
+	require.NotContains(t, out, "tunnel_aaaaaaaa")
+	again, err := executeFullEvidenceCommand(t, env, "run", "--effective-config", "--mcp.max-concurrent-requests=7")
+	require.NoError(t, err)
+	require.Equal(t, out, again)
+	env["MCP_STDIO_FORWARDING_MODE"] = "secret-invalid-mode"
+	out, err = executeFullEvidenceCommand(t, env, "run", "--effective-config")
+	require.Error(t, err)
+	require.Empty(t, out)
+	require.NotContains(t, err.Error(), "secret-invalid-mode")
+	out, err = executeFullEvidenceCommand(t, env, "run", "--effective-config", "--embedded-mcp-stub")
+	require.Error(t, err)
+	require.Empty(t, out)
 }

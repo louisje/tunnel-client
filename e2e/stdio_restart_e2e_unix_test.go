@@ -11,20 +11,39 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/openai/tunnel-client/pkg/config"
 	harnesspkg "github.com/openai/tunnel-client/testsupport/e2e"
 	"github.com/openai/tunnel-client/testsupport/mockmcpserver"
 	"github.com/openai/tunnel-client/testsupport/mocktunnelservice"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHarnessStdioRestartsChildAfterSuccessfulToolResponse(t *testing.T) {
 	t.Parallel()
+	runStdioRestartScenario(t, "")
+}
 
+func TestHarnessStdioRealFxRestart(t *testing.T) { runStdioRestartScenario(t, "multiplexed") }
+
+func TestHarnessStdioRealFxPendingRestart(t *testing.T) {
+	runStdioRestartScenario(t, "multiplexed", true)
+}
+
+func TestHarnessStdioRealFxOversizedPhysicalRestart(t *testing.T) {
+	runStdioRestartScenario(t, "multiplexed", true, true)
+}
+
+func runStdioRestartScenario(t *testing.T, mode string, pending ...bool) {
+	pendingExit := len(pending) > 0 && pending[0]
+	physicalOversize := len(pending) > 1 && pending[1]
+	t.Helper()
 	dir := t.TempDir()
 	startupPipe := filepath.Join(dir, "child-startup.pipe")
 	if err := syscall.Mkfifo(startupPipe, 0o600); err != nil {
@@ -100,11 +119,37 @@ func TestHarnessStdioRestartsChildAfterSuccessfulToolResponse(t *testing.T) {
 	firstResponsePosted := make(chan struct{})
 	replacementReady := make(chan struct{})
 	firstTool := stdioRestartToolCommand(t, "first-tool", "first")
+	if pendingExit {
+		firstTool.ExpectedResponses[0].Assert = func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+			if r.ResponseCode != http.StatusBadGateway {
+				tb.Fatalf("pending response status = %d: %s", r.ResponseCode, r.JSONResponse)
+			}
+			var envelope struct {
+				ID    string
+				Error *struct{ Code int }
+			}
+			if err := json.Unmarshal(r.JSONResponse, &envelope); err != nil || envelope.ID != "tool-first-tool" || envelope.Error == nil {
+				tb.Fatalf("pending response envelope: %s", r.JSONResponse)
+			}
+		}
+	}
 	firstTool.ExpectedResponses[0].PostProcess = func(mocktunnelservice.ReceivedResponse, mocktunnelservice.SharedStorage) {
 		close(firstResponsePosted)
 	}
 	beforeInitialize := stdioGuardToolCommand(t, "replacement-before-initialize", false, http.StatusConflict)
 	beforeInitialize.DeliverAfter = replacementReady
+	secondTool := stdioRestartToolCommand(t, "second-tool", "second")
+	if pendingExit {
+		secondTool.ExpectedResponses[0].Assert = func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+			if r.ResponseCode != http.StatusOK {
+				tb.Fatalf("replacement error status = %d: %s", r.ResponseCode, r.JSONResponse)
+			}
+			var got, want any
+			if json.Unmarshal(r.JSONResponse, &got) != nil || json.Unmarshal([]byte(`{"jsonrpc":"2.0","id":"tool-second-tool","error":{"code":-32001,"message":"fixture","data":{"detail":[1,"two"]}}}`), &want) != nil || !reflect.DeepEqual(got, want) {
+				tb.Fatalf("replacement error envelope: %s", r.JSONResponse)
+			}
+		}
+	}
 	commands := []mocktunnelservice.CommandResponse{
 		stdioGuardInitializeCommand(t),
 		stdioGuardInitializedCommand(t),
@@ -113,7 +158,7 @@ func TestHarnessStdioRestartsChildAfterSuccessfulToolResponse(t *testing.T) {
 		stdioGuardInitializeCommand(t),
 		stdioGuardToolCommand(t, "replacement-before-initialized", false, http.StatusConflict),
 		stdioGuardInitializedCommand(t),
-		stdioRestartToolCommand(t, "second-tool", "second"),
+		secondTool,
 	}
 
 	nextPID := func() int {
@@ -138,18 +183,53 @@ func TestHarnessStdioRestartsChildAfterSuccessfulToolResponse(t *testing.T) {
 		"MOCK_MCP_MESSAGE_LOG=" + messageLog,
 		"MOCK_MCP_INVOCATION_LOG=" + invocationLog,
 	}, mockmcpserver.StdioServerCommand(t)...)
+	if physicalOversize {
+		commandArgs = append([]string{"env", "MOCK_MCP_OVERSIZED_RESPONSE_NAME=first", "MOCK_MCP_ERROR_RESPONSE_NAME=second"}, commandArgs...)
+	} else if pendingExit {
+		commandArgs = append([]string{"env", "MOCK_MCP_EXIT_WITHOUT_RESPONSE_NAME=first", "MOCK_MCP_ERROR_RESPONSE_NAME=second"}, commandArgs...)
+	}
+	opts := []mocktunnelservice.Option{}
+	if mode == "multiplexed" {
+		for i := range commands {
+			var envelope map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(commands[i].Command, &envelope))
+			id := fmt.Sprintf("generation-command-%d", i)
+			envelope["request_id"], _ = json.Marshal(id)
+			envelope["shard_token"], _ = json.Marshal(fmt.Sprintf("generation-shard-%d", i))
+			commands[i].Command, err = json.Marshal(envelope)
+			require.NoError(t, err)
+			commands[i].ExpectedResponses[0].RequestID = id
+			if i == 0 || i == 4 {
+				original := commands[i].ExpectedResponses[0].Assert
+				commands[i].ExpectedResponses[0].Assert = func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+					original(tb, r)
+					require.JSONEq(tb, `{"jsonrpc":"2.0","id":"initialize-1","result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"bash","version":"0.0"}}}`, string(r.JSONResponse))
+				}
+			}
+		}
+		opts = append(opts, mocktunnelservice.WithStrictShardMatching())
+	}
+	opts = append(opts, mocktunnelservice.WithCommandResponses(commands...))
 	h := harnesspkg.NewHarness(t,
 		harnesspkg.WithMCPCommand(commandArgs),
+		harnesspkg.WithClientConfig(func(cfg *config.Config) {
+			if mode != "" {
+				cfg.MCP.StdioForwardingMode = mode
+				cfg.MCP.MaxConcurrentRequests = 1
+			}
+		}),
 		harnesspkg.WithScenarioTimeout(10*time.Second),
-		harnesspkg.WithControlPlaneOptions(mocktunnelservice.WithCommandResponses(commands...)),
+		harnesspkg.WithControlPlaneOptions(opts...),
 		harnesspkg.WithAfterClientStart(func(h *harnesspkg.Harness) {
 			select {
 			case <-firstResponsePosted:
 			case <-ctx.Done():
 				t.Fatalf("wait for first tool response: %v", ctx.Err())
 			}
-			if _, err := exitGate.WriteString("exit\n"); err != nil {
-				t.Fatalf("release first child after posted tool response: %v", err)
+			if !pendingExit {
+				if _, err := exitGate.WriteString("exit\n"); err != nil {
+					t.Fatalf("release first child after posted tool response: %v", err)
+				}
 			}
 			firstPID, secondPID := nextPID(), nextPID()
 			if firstPID == secondPID {

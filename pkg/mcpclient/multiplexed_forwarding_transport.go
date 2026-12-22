@@ -56,19 +56,21 @@ func (t *multiplexedForwardingTransport) Connect(ctx context.Context) (Forwardin
 }
 
 type multiplexedForwardingConnection struct {
-	stopOwner func() bool
-	life      context.Context
-	cancel    context.CancelFunc
-	router    *multiplexedRouter
-	mu        sync.Mutex
-	closed    chan struct{}
-	once      sync.Once
-	started   bool
-	retired   bool
-	reading   bool
-	delivered bool
-	id        jsonrpc.ID
-	pending   *multiplexedPending
+	stopOwner    func() bool
+	life         context.Context
+	cancel       context.CancelFunc
+	router       *multiplexedRouter
+	mu           sync.Mutex
+	closed       chan struct{}
+	once         sync.Once
+	started      bool
+	retired      bool
+	reading      bool
+	delivered    bool
+	id           jsonrpc.ID
+	pending      *multiplexedPending
+	requestLease *multiplexedMemoryReservation
+	writing      bool
 }
 
 func (c *multiplexedForwardingConnection) Write(ctx context.Context, _ http.Header, msg jsonrpc.Message) (ForwardingWriteResult, error) {
@@ -89,7 +91,25 @@ func (c *multiplexedForwardingConnection) Write(ctx context.Context, _ http.Head
 		return result, errors.New("logical connection already used")
 	}
 	c.started = true
+	// Reserve before rewriting Params or inserting a pending entry. Charge
+	// raw ID bytes and two Params copies (original and rewritten/token).
+	n := multiplexedRequestBytes(ctx, req)
+	lease, ok := c.router.budget.tryReserve(n)
+	if !ok {
+		c.mu.Unlock()
+		return result, ErrMultiplexedMemoryBudgetExceeded
+	}
+	c.requestLease = lease
+	c.writing = true
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.writing = false
+		if c.pending == nil {
+			c.releaseRequestLeaseLocked()
+		}
+		c.mu.Unlock()
+	}()
 	writeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(c.life, cancel)
@@ -105,8 +125,45 @@ func (c *multiplexedForwardingConnection) Write(ctx context.Context, _ http.Head
 		result.CompletedAt = time.Now()
 		return result, err
 	}
-	id, p, err := c.router.begin(writeCtx, req)
+	id, p, err := c.router.beginReserved(writeCtx, req, nil)
 	result.CompletedAt = time.Now()
+	if errors.Is(err, errMultiplexedInitializationRequired) {
+		shimSize := multiplexedIDSize(req.ID) + int64(len(`{"jsonrpc":"2.0","id":,"error":{"code":-32002,"message":"MCP server is not initialized; send initialize and notifications/initialized before operational requests","data":{"origin":"tunnel-client","error_type":"mcp_initialization_required"}}}`))
+		if shimSize > multiplexedResponseLimit {
+			return result, ErrMultiplexedResponseUnrepresentable
+		}
+		shimLease, ok := c.router.budget.tryReserve(2 * shimSize)
+		if !ok {
+			return result, ErrMultiplexedMemoryBudgetExceeded
+		}
+		transferred := false
+		defer func() {
+			if !transferred {
+				shimLease.release()
+			}
+		}()
+		payload, encodeErr := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": req.ID.Raw(),
+			"error": map[string]any{
+				"code":    -32002,
+				"message": "MCP server is not initialized; send initialize and notifications/initialized before operational requests",
+				"data":    map[string]string{"origin": "tunnel-client", "error_type": "mcp_initialization_required"},
+			},
+		})
+		if encodeErr != nil {
+			return result, encodeErr
+		}
+		if len(payload) > multiplexedResponseLimit {
+			return result, ErrMultiplexedResponseUnrepresentable
+		}
+		if !shimLease.resizeBeforeTransfer(2 * int64(len(payload))) {
+			return result, ErrMultiplexedMemoryBudgetExceeded
+		}
+		result.StatusCode = http.StatusConflict
+		result.PreservedError = &PreservedMCPError{payload: payload, code: -32002, lease: shimLease}
+		transferred = true
+		return result, nil
+	}
 	if err != nil {
 		return result, err
 	}
@@ -115,6 +172,7 @@ func (c *multiplexedForwardingConnection) Write(ctx context.Context, _ http.Head
 	select {
 	case <-c.closed:
 		c.router.retire(id)
+		c.router.discardMailbox(p)
 		return result, io.ErrClosedPipe
 	default:
 	}
@@ -131,7 +189,15 @@ func (c *multiplexedForwardingConnection) Read(ctx context.Context) (jsonrpc.Mes
 	c.reading = true
 	p := c.pending
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); c.reading = false; c.mu.Unlock() }()
+	defer func() {
+		c.mu.Lock()
+		c.reading = false
+		if c.pending == nil {
+			c.router.discardMailbox(p)
+		}
+		c.releaseRequestLeaseLocked()
+		c.mu.Unlock()
+	}()
 	if p == nil {
 		return nil, errors.New("no pending logical request")
 	}
@@ -146,6 +212,7 @@ func (c *multiplexedForwardingConnection) Read(ctx context.Context) (jsonrpc.Mes
 		select {
 		case n, ok := <-p.notifications:
 			if ok {
+				c.router.releaseNotification(n)
 				return n, nil
 			}
 		default:
@@ -157,6 +224,7 @@ func (c *multiplexedForwardingConnection) Read(ctx context.Context) (jsonrpc.Mes
 			return nil, ctx.Err()
 		case n, ok := <-p.notifications:
 			if ok {
+				c.router.releaseNotification(n)
 				return n, nil
 			}
 		case resp := <-p.result:
@@ -165,6 +233,7 @@ func (c *multiplexedForwardingConnection) Read(ctx context.Context) (jsonrpc.Mes
 			case n, ok := <-p.notifications:
 				if ok {
 					p.result <- resp
+					c.router.releaseNotification(n)
 					return n, nil
 				}
 			default:
@@ -174,6 +243,7 @@ func (c *multiplexedForwardingConnection) Read(ctx context.Context) (jsonrpc.Mes
 			select {
 			case n, ok := <-p.notifications:
 				if ok {
+					c.router.releaseNotification(n)
 					return n, nil
 				}
 			default:
@@ -200,8 +270,12 @@ func (c *multiplexedForwardingConnection) Close() error {
 		c.cancel()
 		if c.pending != nil {
 			c.router.retire(c.id)
+			if !c.reading {
+				c.router.discardMailbox(c.pending)
+			}
 			c.pending = nil
 		}
+		c.releaseRequestLeaseLocked()
 		<-c.router.handles
 	})
 	return nil
@@ -233,7 +307,11 @@ func (c *multiplexedForwardingConnection) completeResponse(ctx context.Context, 
 	c.pending = nil
 	c.mu.Unlock()
 	c.router.mu.Lock()
-	shim := c.router.shimInitialized && p.method == "initialize" && resp.Error == nil
+	if resp == nil {
+		c.router.mu.Unlock()
+		return nil, ErrMultiplexedResponseUnrepresentable
+	}
+	shim := c.router.shimInitialized && p.method == "initialize" && !p.cachedInitialize && resp.Error == nil
 	c.router.mu.Unlock()
 	if shim {
 		// A retired physical generation cannot consume an initialized
@@ -252,6 +330,15 @@ func (c *multiplexedForwardingConnection) completeResponse(ctx context.Context, 
 }
 
 func (c *multiplexedForwardingConnection) SendResponseTimeoutWarning(ctx context.Context, params json.RawMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	lease, ok := c.router.budget.tryReserve(2 * int64(len(params)))
+	if !ok {
+		return ErrMultiplexedMemoryBudgetExceeded
+	}
+	defer lease.release()
+
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(params, &fields); err != nil {
 		return err
@@ -287,4 +374,12 @@ func (c *multiplexedForwardingConnection) SendResponseTimeoutWarning(ctx context
 		c.router.mu.Unlock()
 	}
 	return err
+}
+
+func (c *multiplexedForwardingConnection) releaseRequestLeaseLocked() {
+	if c.writing || c.reading || c.pending != nil {
+		return
+	}
+	c.requestLease.release()
+	c.requestLease = nil
 }

@@ -534,6 +534,12 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 		}
 	}
 
+	// Apply only to transports explicitly advertising a terminal response budget.
+	responseLimit := 0
+	if bounded, ok := channelCfg.transport.(interface{ JSONRPCResponseLimit() int }); ok {
+		responseLimit = bounded.JSONRPCResponseLimit()
+	}
+	exceedsBudget := func(payload []byte) bool { return responseLimit > 0 && len(payload) > responseLimit }
 	// Cancellation is a control-plane notification: do not queue it behind
 	// the outstanding request's serialized lifecycle slot.
 	var conn mcpclient.ForwardingConnection
@@ -582,11 +588,15 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 			return nil
 		}
 
-		encodedError, encodeErr := buildTunnelFailureJSONRPCErrorResponse(req, status, failure)
+		encodedError, encodeErr := buildTunnelFailureJSONRPCErrorResponse(req, status, failure, responseLimit)
 		if encodeErr == nil {
 			if traceMessage, decodeErr := jsonrpc.DecodeMessage(encodedError); decodeErr == nil {
 				p.logMCPMessage(ctx, logger, "inbound", channel, traceMessage, req.Method, 0)
 			}
+		}
+		if errors.Is(encodeErr, mcpclient.ErrMultiplexedResponseUnrepresentable) {
+			recordWorkFailure(ctx, encodeErr, 0)
+			return nil
 		}
 		if encodeErr != nil {
 			logger.ErrorContext(ctx, "failed to encode MCP error response", slog.String("error", encodeErr.Error()))
@@ -596,6 +606,10 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 		respHeader := http.Header{}
 		respHeader.Set("Content-Type", "application/json")
 
+		if exceedsBudget(encodedError) {
+			recordWorkFailure(ctx, mcpclient.ErrMultiplexedResponseUnrepresentable, 0)
+			return nil
+		}
 		tunnelResponse := types.NewTunnelResponse(channel, encodedError, status, respHeader)
 		post := p.postTunnelResponse(ctx, requestID, tunnelResponse)
 		if post.err != nil {
@@ -643,6 +657,7 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 	}
 	p.logMCPMessage(ctx, logger, "outbound", channel, req, "", 0)
 	writeResult, err := conn.Write(ctx, headers, req)
+	defer writeResult.PreservedError.Release()
 	if ctx.Err() != nil {
 		if !retireExpiredResponseConnection(ctx, conn) {
 			if closeErr := conn.Close(); closeErr != nil {
@@ -655,6 +670,13 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 	if err != nil || statusCode >= http.StatusBadRequest {
 		recordWorkFailure(ctx, err, statusCode)
 	}
+	if errors.Is(err, mcpclient.ErrMultiplexedMemoryBudgetExceeded) {
+		_ = conn.Close()
+	}
+	if errors.Is(err, mcpclient.ErrMultiplexedResponseUnrepresentable) {
+		_ = conn.Close()
+		return nil
+	}
 	respHeader := writeResult.ResponseHeaders
 	if preserved := writeResult.PreservedError; preserved != nil {
 		markCommandTraceFailed(ctx)
@@ -663,6 +685,11 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 			p.logMCPMessage(ctx, logger, "inbound", channel, traceMessage, req.Method, time.Since(writeResult.StartedAt))
 		}
 		respHeader = jsonRPCResponseHeaders(ctx, logger, respHeader)
+		if exceedsBudget(encodedError) {
+			_ = conn.Close()
+			recordWorkFailure(ctx, mcpclient.ErrMultiplexedResponseUnrepresentable, 0)
+			return nil
+		}
 		tunnelResponse := types.NewTunnelResponse(channel, encodedError, statusCode, respHeader)
 		if !isNotification {
 			tunnelResponse = withResponseTiming(tunnelResponse, channelCfg.transportKind, writeResult.StartedAt, writeResult.CompletedAt)
@@ -688,7 +715,12 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 	if err != nil || statusCode >= http.StatusBadRequest {
 		status := statusCode
 		failure := classifyTunnelFailure(writeResult.StatusCode, err)
-		encodedError, encodeErr := buildTunnelFailureJSONRPCErrorResponse(req, status, failure)
+		encodedError, encodeErr := buildTunnelFailureJSONRPCErrorResponse(req, status, failure, responseLimit)
+		if errors.Is(encodeErr, mcpclient.ErrMultiplexedResponseUnrepresentable) {
+			_ = conn.Close()
+			recordWorkFailure(ctx, encodeErr, 0)
+			return nil
+		}
 		if encodeErr != nil {
 			logger.ErrorContext(ctx, "failed to encode MCP error response", slog.String("error", encodeErr.Error()))
 			return fmt.Errorf("encode error response: %w", encodeErr)
@@ -702,6 +734,11 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 			respHeader.Set("Content-Type", "application/json")
 		}
 
+		if exceedsBudget(encodedError) {
+			_ = conn.Close()
+			recordWorkFailure(ctx, mcpclient.ErrMultiplexedResponseUnrepresentable, 0)
+			return nil
+		}
 		tunnelResponse := types.NewTunnelResponse(channel, encodedError, status, respHeader)
 		post := p.postTunnelResponse(ctx, requestID, tunnelResponse)
 		if post.err != nil {
@@ -786,7 +823,7 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 			}
 		}
 	}
-	responseDelivered := p.forwardResponses(ctx, conn, logger, cmd, statusCode, respHeader, requestKindAttrs, latencyRecorded, channel, channelCfg.transportKind, writeResult.StartedAt, stopWarning)
+	responseDelivered := p.forwardResponses(ctx, conn, logger, cmd, statusCode, respHeader, requestKindAttrs, latencyRecorded, channel, channelCfg.transportKind, writeResult.StartedAt, stopWarning, responseLimit)
 	if !responseDelivered && errors.Is(context.Cause(ctx), errResponseDeadlineExceeded) {
 		return ctx.Err()
 	}
@@ -952,7 +989,7 @@ func (p *mcpProcessor) postOAuthDiscoveryResponse(ctx context.Context, logger *s
 // or expire. Intermediate JSON-RPC notifications remain stream events. If the
 // downstream connection ends first, the dispatcher posts a terminal error
 // response so product callers do not wait forever.
-func (p *mcpProcessor) forwardResponses(ctx context.Context, conn mcpclient.ForwardingConnection, logger *slog.Logger, cmd controlplane.JsonRpcCommand, responseCode int, responseHeaders http.Header, metricAttrs []attribute.KeyValue, latencyRecorded *latencyFlags, channel types.Channel, transportKind runtimeconfig.MCPTransportKind, startedAt time.Time, stopWarning func()) (responseDelivered bool) {
+func (p *mcpProcessor) forwardResponses(ctx context.Context, conn mcpclient.ForwardingConnection, logger *slog.Logger, cmd controlplane.JsonRpcCommand, responseCode int, responseHeaders http.Header, metricAttrs []attribute.KeyValue, latencyRecorded *latencyFlags, channel types.Channel, transportKind runtimeconfig.MCPTransportKind, startedAt time.Time, stopWarning func(), responseLimits ...int) (responseDelivered bool) {
 	ttlCtx := ctx
 	cancel := func() {}
 	if p.connectionMaxTTL > 0 {
@@ -960,6 +997,9 @@ func (p *mcpProcessor) forwardResponses(ctx context.Context, conn mcpclient.Forw
 	}
 	defer cancel()
 
+	exceedsBudget := func(payload []byte) bool {
+		return len(responseLimits) > 0 && responseLimits[0] > 0 && len(payload) > responseLimits[0]
+	}
 	terminalResponseDelivered := false
 	mcpResponseReceived := false
 	defer func() {
@@ -987,12 +1027,15 @@ func (p *mcpProcessor) forwardResponses(ctx context.Context, conn mcpclient.Forw
 
 		statusCode := http.StatusBadGateway
 		failure := classifyTunnelFailure(0, cause)
-		encodedError, err := buildTunnelFailureJSONRPCErrorResponse(req, statusCode, failure)
+		encodedError, err := buildTunnelFailureJSONRPCErrorResponse(req, statusCode, failure, responseLimits...)
 		if err != nil {
 			logger.ErrorContext(ctx, "failed to encode terminal error response for control plane", slog.String("error", err.Error()))
 			return
 		}
 
+		if exceedsBudget(encodedError) {
+			return
+		}
 		tunnelResponse := types.NewTunnelResponse(channel, encodedError, statusCode, jsonRPCResponseHeaders(ctx, logger, responseHeaders))
 		post := p.postTunnelResponse(ttlCtx, cmd.RequestID(), tunnelResponse)
 		if post.err != nil {
@@ -1029,6 +1072,10 @@ func (p *mcpProcessor) forwardResponses(ctx context.Context, conn mcpclient.Forw
 		if readErr != nil {
 			recordWorkFailure(ttlCtx, readErr, 0)
 			switch {
+			case errors.Is(readErr, mcpclient.ErrMultiplexedResponseUnrepresentable):
+				// No bounded JSON-RPC response can preserve this ID. Do not
+				// recreate the oversized payload through the generic fallback.
+				logger.WarnContext(ctx, "multiplexed response suppressed: original ID exceeds fallback budget")
 			case errors.Is(readErr, mcp.ErrConnectionClosed) || errors.Is(readErr, io.EOF):
 				logger.DebugContext(ctx, "MCP connection closed while reading response", tunnelFailureLogAttrs(classifyTunnelFailure(0, readErr), classifyTransportErrorKind(0, readErr))...)
 				postTerminalErrorResponse(readErr)
@@ -1085,6 +1132,16 @@ func (p *mcpProcessor) forwardResponses(ctx context.Context, conn mcpclient.Forw
 
 		logger.DebugContext(ctx, "dispatcher received response from MCP server", attrsToArgs(jsonRPCResponseCorrelationAttrs(req, response))...)
 
+		if len(responseLimits) > 0 && responseLimits[0] > 0 {
+			if !response.ID.IsValid() || response.ID != req.ID {
+				postTerminalErrorResponse(newProtocolFailureError(errors.New("received response with invalid or mismatched ID from MCP server")))
+				return
+			}
+			if mcpclient.ResponseExceedsEncodingLowerBound(response, responseLimits[0]) {
+				recordWorkFailure(ttlCtx, mcpclient.ErrMultiplexedResponseUnrepresentable, 0)
+				return
+			}
+		}
 		encodedResponse, err := jsonrpc.EncodeMessage(response)
 		if err != nil || len(encodedResponse) == 0 {
 			if err == nil {
@@ -1114,6 +1171,10 @@ func (p *mcpProcessor) forwardResponses(ctx context.Context, conn mcpclient.Forw
 		// The matching terminal MCP response completes the downstream lifecycle.
 		// Shared stdio must survive response delivery failures as well as expiry:
 		// its released lifecycle slot may already be serving the next command.
+		if exceedsBudget(encodedResponse) {
+			recordWorkFailure(ttlCtx, mcpclient.ErrMultiplexedResponseUnrepresentable, 0)
+			return
+		}
 		mcpResponseReceived = true
 		if response.Error != nil {
 			markCommandTraceFailed(ctx)

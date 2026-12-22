@@ -23,7 +23,13 @@ func newRootCommand(lookupEnv func(string) (string, bool), stdout, stderr io.Wri
 		Run: func(cmd *cobra.Command, lookupEnv runtimecli.LookupEnv) error {
 			cfg, err := runtimeconfig.LoadCloudflaredFromFlagSet(cmd.Flags(), lookupEnv)
 			if err != nil {
+				if runtimecli.EffectiveConfigRequested(cmd.Flags()) {
+					return runtimecli.EffectiveConfigLoadError()
+				}
 				return fmt.Errorf("configure tunnel-client runtime-cloudflared: %w", err)
+			}
+			if runtimecli.EffectiveConfigRequested(cmd.Flags()) {
+				return runtimecli.WriteEffectiveConfig(cmd.OutOrStdout(), cfg.Runtime.Runtime, cfg.Runtime.MCP, runtimeconfig.FlavorRuntimeCloudflared)
 			}
 			var supervisor *cloudflaredruntime.Supervisor
 			app := cloudflaredapp.New(cfg,

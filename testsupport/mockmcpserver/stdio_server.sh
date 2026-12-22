@@ -77,11 +77,24 @@ while IFS= read -r line; do
       if [[ "${MOCK_MCP_REQUIRE_INITIALIZED:-}" == "1" && "$initialized" != "1" ]]; then
         continue
       fi
+      if [[ -n "${MOCK_MCP_OVERSIZED_RESPONSE_NAME:-}" && "$name" == "$MOCK_MCP_OVERSIZED_RESPONSE_NAME" ]]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":"' "$id"
+        printf '%16777217s' ""
+        printf '"}\n'
+        continue
+      fi
+      if [[ -n "${MOCK_MCP_EXIT_WITHOUT_RESPONSE_NAME:-}" && "$name" == "$MOCK_MCP_EXIT_WITHOUT_RESPONSE_NAME" ]]; then
+        exit 0
+      fi
       if [[ -n "${MOCK_MCP_DROP_RESPONSE_NAME:-}" && "$name" == "$MOCK_MCP_DROP_RESPONSE_NAME" ]]; then
         continue
       fi
       if [[ -n "${MOCK_MCP_SERVER_REQUEST_BEFORE_RESPONSE_NAME:-}" && "$name" == "$MOCK_MCP_SERVER_REQUEST_BEFORE_RESPONSE_NAME" ]]; then
         printf '{"jsonrpc":"2.0","id":"late-server-request","method":"sampling/createMessage","params":{"messages":[],"maxTokens":1}}\n'
+      fi
+      if [[ -n "${MOCK_MCP_ERROR_RESPONSE_NAME:-}" && "$name" == "$MOCK_MCP_ERROR_RESPONSE_NAME" ]]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32001,"message":"fixture","data":{"detail":[1,"two"]}}}\n' "$id"
+        continue
       fi
       message="hello $name"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}],"structuredContent":{"message":"%s"}}}\n' "$id" "$message" "$message"

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 SCRIPT = pathlib.Path(__file__).with_name("prepare_sbom_source.py")
-LEGACY = "github.com/openai/tunnel-client"
+LEGACY = "example.invalid/legacy/tunnel-client"
 CANONICAL = "github.com/openai/tunnel-client"
 CLOUDFLARED_COMMIT = "002a5ccaf75a4e612bfa451063c1d82a2d13336b"
 CLOUDFLARED_MODULE_PATH = "github.com/cloudflare/cloudflared"

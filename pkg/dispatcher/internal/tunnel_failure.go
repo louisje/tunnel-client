@@ -272,7 +272,7 @@ func isTLSFailure(err error) bool {
 		errors.As(err, &systemRootsErr)
 }
 
-func buildTunnelFailureJSONRPCErrorResponse(req *jsonrpc.Request, statusCode int, failure tunnelFailure) ([]byte, error) {
+func buildTunnelFailureJSONRPCErrorResponse(req *jsonrpc.Request, statusCode int, failure tunnelFailure, limits ...int) ([]byte, error) {
 	if req == nil {
 		return nil, errors.New("nil request provided to build tunnel failure response")
 	}
@@ -287,14 +287,18 @@ func buildTunnelFailureJSONRPCErrorResponse(req *jsonrpc.Request, statusCode int
 	if err != nil {
 		return nil, err
 	}
-	return jsonrpc.EncodeMessage(&jsonrpc.Response{
+	resp := &jsonrpc.Response{
 		ID: req.ID,
 		Error: &jsonrpc.Error{
 			Code:    jsonrpc.CodeInternalError,
 			Message: message,
 			Data:    data,
 		},
-	})
+	}
+	if len(limits) > 0 && mcpclient.ResponseExceedsEncodingLowerBound(resp, limits[0]) {
+		return nil, mcpclient.ErrMultiplexedResponseUnrepresentable
+	}
+	return jsonrpc.EncodeMessage(resp)
 }
 
 func tunnelFailureLogAttrs(failure tunnelFailure, transportErrorKind transportErrorKind) []any {

@@ -284,12 +284,14 @@ type Config struct {
 // RuntimeConfig captures startup metadata that is useful for diagnostics but
 // does not affect runtime behavior.
 type RuntimeConfig struct {
-	ConfigFile         string
-	ConfigFileContents []byte
-	ProfileName        string
-	ProfilePath        string
-	ProfileDir         string
-	ProfileFile        bool
+	effectiveConfigDigest string
+	EffectiveConfig       EffectiveConfigRecord
+	ConfigFile            string
+	ConfigFileContents    []byte
+	ProfileName           string
+	ProfilePath           string
+	ProfileDir            string
+	ProfileFile           bool
 }
 
 // ControlPlaneConfig defines how the client reaches the tunnel control plane.
@@ -826,7 +828,18 @@ func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, b
 	if err != nil {
 		return nil, nil, lookupEnv, err
 	}
-	lookupEnv = lookupEnvWithFileValues(lookupEnv, fileValues)
+	ambientLookup := lookupEnv
+	sources := map[string]string{}
+	lookupEnv = trackedFileLookup(lookupEnv, fileValues, func(key, value, source string) {
+		switch key {
+		case "MCP_STDIO_FORWARDING_MODE", "MCP_MAX_CONCURRENT_REQUESTS", "MCP_STDIO_SEND_INITIALIZED_NOTIFICATION":
+			if value != "" {
+				sources[key] = source
+			} else {
+				sources[key] = "default"
+			}
+		}
+	})
 	forwardRequestID, err := resolveRequestIDForwarding(fs, lookupEnv)
 	if err != nil {
 		return nil, nil, lookupEnv, err
@@ -849,6 +862,13 @@ func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, b
 		return nil, nil, lookupEnv, err
 	}
 	mcp.ForwardRequestID = forwardRequestID
+	record := effectiveConfigRecord(fs, flavor, mcp, sources)
+	digest, err := record.SHA256()
+	if err != nil {
+		return nil, nil, lookupEnv, err
+	}
+	// Do not retain the mutable observation map in the returned lookup.
+	lookupEnv = lookupEnvWithFileValues(ambientLookup, fileValues)
 	logging, err := buildLoggingConfig(fs, lookupEnv)
 	if err != nil {
 		return nil, nil, lookupEnv, err
@@ -903,6 +923,7 @@ func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, b
 		MCP:          mcp,
 		Harpoon:      harpoon,
 		TLS:          tlsBundle,
+		Runtime:      RuntimeConfig{EffectiveConfig: record, effectiveConfigDigest: digest},
 	}
 	if fileValues != nil {
 		cfg.Runtime.ConfigFile = fileValues.Path

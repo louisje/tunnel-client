@@ -28,6 +28,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/controlplane/wiretypes"
 	"github.com/openai/tunnel-client/testsupport/mockmcpserver"
 	"github.com/openai/tunnel-client/testsupport/mocktunnelservice"
+	"github.com/openai/tunnel-client/testsupport/testctx"
 )
 
 const (
@@ -972,7 +973,9 @@ func buildRuntimeArtifact(t *testing.T, packagePath, binaryName, flavor string) 
 		binaryName += ".exe"
 	}
 	binaryPath := filepath.Join(buildDir, binaryName)
-	cmd := exec.Command(
+	ctx, cancel := testctx.WithDeadline(t, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx,
 		"go",
 		"build",
 		"-trimpath",
@@ -986,7 +989,7 @@ func buildRuntimeArtifact(t *testing.T, packagePath, binaryName, flavor string) 
 	cmd.Dir = runtimeArtifactModuleRoot(t)
 	// Keep the caller's build cache across temporary test checkouts.
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-p=1", "GOMAXPROCS=2")
-	output, err := cmd.CombinedOutput()
+	output, err := runRuntimeBuild(cmd)
 	require.NoErrorf(t, err, "build %s:\n%s", packagePath, output)
 	runtimeArtifactBuilds.paths[key] = binaryPath
 	return binaryPath

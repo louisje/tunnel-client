@@ -49,7 +49,7 @@ type stdioCommandTransport struct {
 	stdin           io.WriteCloser
 	stdout          io.ReadCloser
 	transport       *mcp.IOTransport
-	waitDone        chan error
+	waitDone        chan struct{}
 	signals         chan os.Signal
 	started         bool
 	stopping        bool
@@ -139,7 +139,7 @@ func (t *stdioCommandTransport) Transport(cfg *runtimeconfig.MCPConfig) (mcp.Tra
 		return nil, err
 	}
 	t.cmd, t.stdin, t.stdout, t.transport = cmd, stdin, stdout, transport
-	t.waitDone = make(chan error, 1)
+	t.waitDone = make(chan struct{})
 
 	t.lifecycle.Append(fx.Hook{
 		OnStart: t.start,
@@ -315,14 +315,14 @@ func (t *stdioCommandTransport) stop(ctx context.Context) error {
 	return nil
 }
 
-func (t *stdioCommandTransport) waitForExit(cmd *exec.Cmd, waitDone chan error, generation uint64) {
+func (t *stdioCommandTransport) waitForExit(cmd *exec.Cmd, waitDone chan struct{}, generation uint64) {
 	err := cmd.Wait()
 	if err != nil {
 		t.logWarn(context.Background(), "stdio MCP command exited")
 	} else {
 		t.logInfo(context.Background(), "stdio MCP command exited")
 	}
-	waitDone <- err
+	// Closing broadcasts completion to every stop and retirement waiter.
 	close(waitDone)
 	t.childLost(generation, "stdio MCP command exited", err, "child_exited")
 }
@@ -389,7 +389,7 @@ func (t *stdioCommandTransport) childLost(generation uint64, reason string, caus
 	go t.restartChild(recoveryCtx, recoveryDone, cmd, stdin, stdout, waitDone, delay)
 }
 
-func (t *stdioCommandTransport) restartChild(ctx context.Context, done chan struct{}, oldCmd *exec.Cmd, oldStdin io.WriteCloser, oldStdout io.ReadCloser, oldWaitDone chan error, delay time.Duration) {
+func (t *stdioCommandTransport) restartChild(ctx context.Context, done chan struct{}, oldCmd *exec.Cmd, oldStdin io.WriteCloser, oldStdout io.ReadCloser, oldWaitDone chan struct{}, delay time.Duration) {
 	defer close(done)
 	t.retireChild(ctx, oldCmd, oldStdin, oldStdout, oldWaitDone)
 	for {
@@ -416,7 +416,7 @@ func (t *stdioCommandTransport) restartChild(ctx context.Context, done chan stru
 			err = cmd.Start()
 			if err == nil {
 				t.cmd, t.stdin, t.stdout, t.transport = cmd, stdin, stdout, transport
-				t.waitDone = make(chan error, 1)
+				t.waitDone = make(chan struct{})
 				t.generation = generation
 				t.childStartedAt = time.Now()
 				t.restartDelay = delay
@@ -453,7 +453,7 @@ func (t *stdioCommandTransport) restartChild(ctx context.Context, done chan stru
 	}
 }
 
-func (t *stdioCommandTransport) retireChild(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser, stdout io.ReadCloser, waitDone chan error) {
+func (t *stdioCommandTransport) retireChild(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser, stdout io.ReadCloser, waitDone chan struct{}) {
 	if stdin != nil {
 		_ = stdin.Close()
 	}

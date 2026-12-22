@@ -22,6 +22,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/oauth"
 	"github.com/openai/tunnel-client/pkg/process"
 	"github.com/openai/tunnel-client/pkg/proxyhealth"
+	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 	"github.com/openai/tunnel-client/pkg/tlsconfig"
 	"github.com/openai/tunnel-client/pkg/tracing"
 )
@@ -48,6 +49,9 @@ func OptionsWithRuntime(cfg *config.Config, runtime RuntimeOptions, opts ...fx.O
 	}
 	resolved := *cfg
 	cfg = &resolved
+	if err := cfg.Runtime.ValidateEffectiveConfig(cfg.MCP, runtimeconfig.FlavorFull); err != nil {
+		return append([]fx.Option{fx.Error(err)}, opts...)
+	}
 	cfg.ControlPlane.TraceContextEnabled = cfg.Tracing.Enabled
 	cfg.MCP.TraceContextEnabled = cfg.Tracing.Enabled
 

@@ -18,6 +18,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/controlplane"
 	"github.com/openai/tunnel-client/pkg/oauth"
 	"github.com/openai/tunnel-client/pkg/runtimecli"
+	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 	"github.com/openai/tunnel-client/pkg/version"
 )
 
@@ -103,6 +104,7 @@ func newRunCommand(lookupEnv func(string) (string, bool)) *cobra.Command {
 		},
 	}
 	config.RegisterFlags(runCmd.Flags())
+	runtimecli.RegisterEffectiveConfigFlag(runCmd.Flags())
 	runCmd.Flags().BoolVar(&embeddedStub.Enabled, "embedded-mcp-stub", false, "Bind the main channel to the embedded demo MCP + OAuth stub with legacy sessions and modern stateless requests; mutually exclusive with --embedded-stateless-mcp-stub")
 	runCmd.Flags().BoolVar(&embeddedStub.Stateless, "embedded-stateless-mcp-stub", false, "Start the embedded demo MCP + OAuth stub with stateless request handling, including initialize, and bind the main channel to it; mutually exclusive with --embedded-mcp-stub")
 	runCmd.Flags().StringVar(&embeddedStub.ListenAddr, "embedded-mcp-listen-addr", defaultDevMCPStubListenAddr, "Listen address for either embedded demo MCP stub mode")
@@ -121,6 +123,16 @@ func newRunCommand(lookupEnv func(string) (string, bool)) *cobra.Command {
 }
 
 func runTunnel(cmd *cobra.Command, lookupEnv func(string) (string, bool), embeddedStub runEmbeddedMCPStubOptions) error {
+	if runtimecli.EffectiveConfigRequested(cmd.Flags()) {
+		if embeddedStub.Enabled || embeddedStub.Stateless {
+			return fmt.Errorf("effective config export does not support embedded MCP stubs")
+		}
+		cfg, err := config.LoadFromFlagSet(cmd.Flags(), lookupEnv)
+		if err != nil {
+			return runtimecli.EffectiveConfigLoadError()
+		}
+		return runtimecli.WriteEffectiveConfig(cmd.OutOrStdout(), cfg.Runtime, cfg.MCP, runtimeconfig.FlavorFull)
+	}
 	stub, err := configureRunEmbeddedMCPStub(cmd, embeddedStub)
 	if err != nil {
 		return err

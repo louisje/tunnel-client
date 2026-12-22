@@ -57,6 +57,7 @@ func NewRootCommand(spec Spec, lookupEnv LookupEnv, stdout, stderr io.Writer) *c
 		},
 	}
 	runtimeconfig.RegisterFlags(runCmd.Flags(), spec.Flavor)
+	RegisterEffectiveConfigFlag(runCmd.Flags())
 	runCmd.SetUsageFunc(func(cmd *cobra.Command) error {
 		runtimeconfig.WriteUsage(runCmd.Flags(), cmd.OutOrStdout())
 		return nil

@@ -95,3 +95,45 @@ func TestMultiplexedObservationWriteFailure(t *testing.T) {
 	require.Equal(t, "failed", o.Snapshot(time.Now()).State)
 	require.Error(t, m.router.ctx.Err())
 }
+
+func TestMultiplexedContractObservationDelivery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	o, g := newObservationFixture(t)
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	budget := newMultiplexedMemoryBudget(4096)
+	m := &multiplexedGenerationManager{requireInit: true, budget: budget, observation: o, observationGeneration: g}
+	defer m.Close()
+	require.NoError(t, m.replace(ctx, 1, conn, 4))
+	r := m.router
+	type outcome struct {
+		p *multiplexedPending
+		e error
+	}
+	done := make(chan outcome, 1)
+	go func() { _, p, e := r.begin(ctx, observationRequest(t, "initialize", "")); done <- outcome{p, e} }()
+	q, e := peer.Read(ctx)
+	require.NoError(t, e)
+	v := <-done
+	require.NoError(t, v.e)
+	used, _, limit := budget.snapshot()
+	filler, ok := budget.tryReserve(limit - used)
+	require.True(t, ok)
+	defer filler.release()
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: q.(*jsonrpc.Request).ID, Result: []byte(observedInitializeFixture)}))
+	_, e = r.await(ctx, v.p)
+	require.ErrorIs(t, e, ErrMultiplexedResponseUnrepresentable)
+	require.True(t, observationDetails(o).Initialize.OK)
+	<-r.done
+	require.True(t, r.retired.Load())
+	require.Empty(t, r.initResult)
+	filler.release()
+	m.Close()
+	used, _, _ = budget.snapshot()
+	require.Zero(t, used)
+}

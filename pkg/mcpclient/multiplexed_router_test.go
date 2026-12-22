@@ -512,8 +512,17 @@ func TestMultiplexedInitializationBarrier(t *testing.T) {
 		c, e := m.Connect(ctx)
 		require.NoError(t, e)
 		defer c.Close()
-		_, e = c.Write(ctx, nil, &jsonrpc.Request{ID: id, Method: method})
-		require.Error(t, e)
+		result, e := c.Write(ctx, nil, &jsonrpc.Request{ID: id, Method: method})
+		if method == "initialize" {
+			require.Error(t, e)
+			return
+		}
+		require.NoError(t, e)
+		require.Equal(t, 409, result.StatusCode)
+		require.NotNil(t, result.PreservedError)
+		defer result.PreservedError.Release()
+		require.EqualValues(t, -32002, result.PreservedError.Code())
+		require.JSONEq(t, `{"jsonrpc":"2.0","id":"init","error":{"code":-32002,"message":"MCP server is not initialized; send initialize and notifications/initialized before operational requests","data":{"origin":"tunnel-client","error_type":"mcp_initialization_required"}}}`, string(result.PreservedError.Payload()))
 	}
 	reject("tools/list")
 	c, err := m.Connect(ctx)
@@ -648,19 +657,35 @@ func TestMultiplexedShimAndRepeatedInitialize(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, <-read)
 	require.Equal(t, initializedNotificationMethod, msg.(*jsonrpc.Request).Method)
+	used, _, _ := m.budget.snapshot()
+	require.EqualValues(t, 9+multiplexedHistoryEntryBytes, used)
 	second, err := m.Connect(ctx)
 	require.NoError(t, err)
 	defer second.Close()
 	_, err = second.Write(ctx, nil, req)
 	require.NoError(t, err)
+	encoded, e := jsonrpc.EncodeMessage(&jsonrpc.Response{ID: id, Result: []byte("{}")})
+	require.NoError(t, e)
+	used, _, _ = m.budget.snapshot()
+	require.EqualValues(t, 9+int(multiplexedHistoryEntryBytes)+len(encoded)+len("initialize")+len("init")+len("first")+4, used)
 	response, err := second.Read(ctx)
 	require.NoError(t, err)
 	require.Equal(t, id, response.(*jsonrpc.Response).ID)
+	response.(*jsonrpc.Response).Result[0] = 'x'
+	m.router.mu.Lock()
+	require.Equal(t, "{}", string(m.router.initResult))
+	m.router.mu.Unlock()
+	used, _, _ = m.budget.snapshot()
+	require.EqualValues(t, 9+multiplexedHistoryEntryBytes, used)
 	third, err := m.Connect(tunnelctx.ContextWithSessionID(ctx, "second"))
 	require.NoError(t, err)
 	defer third.Close()
 	_, err = third.Write(tunnelctx.ContextWithSessionID(ctx, "second"), nil, req)
 	require.Error(t, err)
+	require.NoError(t, third.Close())
+	m.Close()
+	used, _, _ = m.budget.snapshot()
+	require.Zero(t, used)
 }
 
 type cancellationWriteGate struct {
@@ -820,22 +845,25 @@ func TestMultiplexedReadCloseAndResponseLimit(t *testing.T) {
 	go func() { _, e := c.Read(ctx); done <- e }()
 	raw := c.(*multiplexedForwardingConnection)
 	require.Eventually(t, func() bool { raw.mu.Lock(); defer raw.mu.Unlock(); return raw.reading }, time.Second, time.Millisecond)
+	used, _, _ := r.budget.snapshot()
+	require.EqualValues(t, 8, used)
 	_, e = c.Read(ctx)
 	require.ErrorContains(t, e, "reader unavailable")
 	require.NoError(t, c.Close())
 	require.ErrorIs(t, <-done, io.ErrClosedPipe)
+	used, _, _ = r.budget.snapshot()
+	require.Zero(t, used)
 	next, wire := send()
 	defer next.Close()
-	payload := make([]byte, multiplexedResponseLimit+1)
-	for i := range payload {
-		payload[i] = 'x'
-	}
-	payload[0] = '"'
-	payload[len(payload)-1] = '"'
+	// Keep the same oversized JSON payload without instrumenting 16 MiB
+	// individual writes under the race detector.
+	payload := []byte(string(byte(34)) + strings.Repeat("x", multiplexedResponseLimit-1) + string(byte(34)))
 	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: wire, Result: payload}))
 	msg, e := next.Read(ctx)
 	require.NoError(t, e)
 	require.ErrorContains(t, msg.(*jsonrpc.Response).Error, "mailbox size limit")
+	used, _, _ = r.budget.snapshot()
+	require.Zero(t, used)
 	_, e = next.Read(ctx)
 	require.ErrorContains(t, e, "reader unavailable")
 }
@@ -1284,4 +1312,211 @@ func TestMultiplexedOwnerBlockedIO(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMultiplexedRestoredResponseIDSizeLimit(t *testing.T) {
+	wire, e := jsonrpc.MakeID("mux-1")
+	require.NoError(t, e)
+	original, e := jsonrpc.MakeID(strings.Repeat("x", 4096))
+	require.NoError(t, e)
+	resp := &jsonrpc.Response{ID: wire, Result: []byte(`"ok"`)}
+	encoded, e := jsonrpc.EncodeMessage(resp)
+	require.NoError(t, e)
+	require.False(t, multiplexedResponseOversized(resp, wire, len(encoded)))
+	require.True(t, multiplexedResponseOversized(resp, original, len(encoded)))
+	require.Equal(t, wire, resp.ID)
+}
+
+func TestMultiplexedUnrepresentableFallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	r := newMultiplexedRouter(ctx, conn, 2)
+	defer r.Close()
+	tr := &multiplexedForwardingTransport{router: r}
+	// Escaped ID exceeds the encoded budget despite a smaller raw string.
+	huge, e := jsonrpc.MakeID(strings.Repeat("\x00", multiplexedResponseLimit/6+1))
+	require.NoError(t, e)
+	small, e := jsonrpc.MakeID("survivor")
+	require.NoError(t, e)
+	send := func(id jsonrpc.ID) (ForwardingConnection, jsonrpc.ID) {
+		c, e := tr.Connect(ctx)
+		require.NoError(t, e)
+		_, e = c.Write(ctx, nil, &jsonrpc.Request{ID: id, Method: "ping"})
+		require.NoError(t, e)
+		msg, e := peer.Read(ctx)
+		require.NoError(t, e)
+		return c, msg.(*jsonrpc.Request).ID
+	}
+	bad, badWire := send(huge)
+	defer bad.Close()
+	good, goodWire := send(small)
+	defer good.Close()
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: badWire, Result: []byte("{}")}))
+	msg, e := bad.Read(ctx)
+	require.ErrorIs(t, e, ErrMultiplexedResponseUnrepresentable)
+	require.Nil(t, msg)
+	_, e = bad.Read(ctx)
+	require.ErrorContains(t, e, "reader unavailable")
+	require.NoError(t, bad.Close())
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: goodWire, Result: []byte("{}")}))
+	msg, e = good.Read(ctx)
+	require.NoError(t, e)
+	require.Equal(t, small, msg.(*jsonrpc.Response).ID)
+	require.NoError(t, good.Close())
+	next, wire := send(small)
+	defer next.Close()
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: wire, Result: []byte("{}")}))
+	msg, e = next.Read(ctx)
+	require.NoError(t, e)
+	require.Equal(t, small, msg.(*jsonrpc.Response).ID)
+	require.NoError(t, r.ctx.Err())
+}
+
+func TestMultiplexedOversizedInitializePaths(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = tunnelctx.ContextWithSessionID(ctx, "owner")
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	r := newConfiguredMultiplexedRouter(ctx, conn, 2, func(r *multiplexedRouter) { r.requireInit = true })
+	defer r.Close()
+	tr := &multiplexedForwardingTransport{router: r}
+	id, e := jsonrpc.MakeID(strings.Repeat("\x00", multiplexedResponseLimit/6+1))
+	require.NoError(t, e)
+	c, e := tr.Connect(ctx)
+	require.NoError(t, e)
+	wr, e := c.Write(ctx, nil, &jsonrpc.Request{ID: id, Method: "tools/list"})
+	require.ErrorIs(t, e, ErrMultiplexedResponseUnrepresentable)
+	require.Nil(t, wr.PreservedError)
+	require.NoError(t, c.Close())
+	r.mu.Lock()
+	r.initState = 3
+	r.initOwner = "owner"
+	r.initParams = []byte("{}")
+	r.initResult = []byte("{}")
+	r.mu.Unlock()
+	c, e = tr.Connect(ctx)
+	require.NoError(t, e)
+	defer c.Close()
+	_, e = c.Write(ctx, nil, &jsonrpc.Request{ID: id, Method: "initialize", Params: []byte("{}")})
+	require.NoError(t, e)
+	msg, e := c.Read(ctx)
+	require.ErrorIs(t, e, ErrMultiplexedResponseUnrepresentable)
+	require.Nil(t, msg)
+	require.NoError(t, r.ctx.Err())
+}
+
+func TestMultiplexedContractGlobalInitialize(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	m := &multiplexedGenerationManager{requireInit: true}
+	defer m.Close()
+	require.NoError(t, m.replace(ctx, 1, conn, 4))
+	ownerA := tunnelctx.ContextWithSessionID(ctx, "A")
+	ownerB := tunnelctx.ContextWithSessionID(ctx, "B")
+	c, e := m.Connect(ownerA)
+	require.NoError(t, e)
+	defer c.Close()
+	id, _ := jsonrpc.MakeID("init")
+	_, e = c.Write(ownerA, nil, &jsonrpc.Request{ID: id, Method: "initialize"})
+	require.NoError(t, e)
+	q, e := peer.Read(ctx)
+	require.NoError(t, e)
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: q.(*jsonrpc.Request).ID, Result: []byte("{}")}))
+	_, e = c.Read(ownerA)
+	require.NoError(t, e)
+	n, e := m.Connect(ownerB)
+	require.NoError(t, e)
+	defer n.Close()
+	_, e = n.Write(ownerB, nil, &jsonrpc.Request{Method: initializedNotificationMethod})
+	require.NoError(t, e)
+	q, e = peer.Read(ctx)
+	require.NoError(t, e)
+	require.Equal(t, initializedNotificationMethod, q.(*jsonrpc.Request).Method)
+	require.NoError(t, m.router.initialized(ownerB, &jsonrpc.Request{Method: initializedNotificationMethod}))
+	for _, owner := range []context.Context{ownerB, ownerA} {
+		cached, e := m.Connect(owner)
+		require.NoError(t, e)
+		_, e = cached.Write(owner, nil, &jsonrpc.Request{ID: id, Method: "initialize"})
+		if owner == ownerB {
+			require.ErrorContains(t, e, "initialize already started")
+		} else {
+			require.NoError(t, e)
+			msg, e := cached.Read(owner)
+			require.NoError(t, e)
+			require.Equal(t, id, msg.(*jsonrpc.Response).ID)
+			require.JSONEq(t, "{}", string(msg.(*jsonrpc.Response).Result))
+		}
+		require.NoError(t, cached.Close())
+	}
+
+	op, e := m.Connect(ownerB)
+	require.NoError(t, e)
+	defer op.Close()
+	_, e = op.Write(ownerB, nil, &jsonrpc.Request{ID: id, Method: "tools/list"})
+	require.NoError(t, e)
+	q, e = peer.Read(ctx)
+	require.NoError(t, e)
+	require.Equal(t, "tools/list", q.(*jsonrpc.Request).Method)
+}
+
+func TestMultiplexedContractForwardingNormalization(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	f := &stressMixedFaultConnection{Connection: conn, reads: make(chan jsonrpc.Message), readFault: make(chan struct{})}
+	r := newMultiplexedRouter(ctx, f, 4)
+	defer r.Close()
+	c, e := (&multiplexedForwardingTransport{router: r}).Connect(ctx)
+	require.NoError(t, e)
+	defer c.Close()
+	id, _ := jsonrpc.MakeID("fault")
+	_, e = c.Write(ctx, nil, &jsonrpc.Request{ID: id, Method: "ping"})
+	require.NoError(t, e)
+	_, e = peer.Read(ctx)
+	require.NoError(t, e)
+	close(f.readFault)
+	<-r.done
+	_, e = c.Read(ctx)
+	require.ErrorIs(t, e, io.ErrClosedPipe)
+	require.ErrorIs(t, r.terminal, stressReadFault)
+	p := &multiplexedPending{result: make(chan *jsonrpc.Response, 1)}
+	_, e = r.await(ctx, p)
+	require.ErrorIs(t, e, stressReadFault)
+}
+
+func TestMultiplexedContractCancellationReady(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := &multiplexedRouter{done: make(chan struct{}), budget: newMultiplexedMemoryBudget(1024)}
+	p := &multiplexedPending{result: make(chan *jsonrpc.Response, 1)}
+	_, e := r.await(ctx, p)
+	require.ErrorIs(t, e, context.Canceled)
+	id, _ := jsonrpc.MakeID("ready")
+	resp := &jsonrpc.Response{ID: id, Result: []byte("{}")}
+	p.result <- resp
+	got, e := r.await(ctx, p)
+	require.ErrorIs(t, e, context.Canceled)
+	require.Nil(t, got)
 }

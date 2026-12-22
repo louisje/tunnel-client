@@ -330,25 +330,31 @@ func (c fileConfig) validateRuntimeFullOnlyCompatibility() error {
 }
 
 func lookupEnvWithFileValues(lookupEnv func(string) (string, bool), values *fileConfigValues) func(string) (string, bool) {
-	if values == nil || len(values.Env) == 0 {
-		return lookupEnv
-	}
-	// Explicit profile values override ambient environment values. Regular
-	// config files retain their existing environment-first precedence.
-	if values.ProfileName != "" || values.ProfileFile {
-		return func(key string) (string, bool) {
-			if val, ok := values.Env[key]; ok {
-				return val, true
-			}
-			return lookupEnv(key)
-		}
-	}
+	return trackedFileLookup(lookupEnv, values, nil)
+}
+
+func trackedFileLookup(lookupEnv func(string) (string, bool), values *fileConfigValues, observe func(string, string, string)) func(string) (string, bool) {
 	return func(key string) (string, bool) {
-		if val, ok := lookupEnv(key); ok {
-			return val, true
+		emit := func(v string, ok bool, source string) (string, bool) {
+			if ok && observe != nil {
+				observe(key, v, source)
+			}
+			return v, ok
 		}
-		val, ok := values.Env[key]
-		return val, ok
+		if values != nil && (values.ProfileName != "" || values.ProfileFile) {
+			if v, ok := values.Env[key]; ok {
+				return emit(v, true, "profile")
+			}
+		}
+		if v, ok := lookupEnv(key); ok {
+			return emit(v, true, "environment")
+		}
+		if values != nil {
+			if v, ok := values.Env[key]; ok {
+				return emit(v, true, "yaml")
+			}
+		}
+		return "", false
 	}
 }
 

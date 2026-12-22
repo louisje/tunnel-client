@@ -207,14 +207,16 @@ type CommandResponse struct {
 }
 
 type scriptedCommand struct {
-	command            json.RawMessage
-	expected           []ExpectedResponse
-	responseIndex      int
-	mutator            CommandMutator
-	deliverAfter       <-chan struct{}
-	noResponseExpected bool
-	delivered          bool
-	completed          bool
+	deliveredShardToken string
+	deliveredRequestID  string
+	command             json.RawMessage
+	expected            []ExpectedResponse
+	responseIndex       int
+	mutator             CommandMutator
+	deliverAfter        <-chan struct{}
+	noResponseExpected  bool
+	delivered           bool
+	completed           bool
 }
 
 func (s *scriptedCommand) remainingResponses() int {
@@ -228,6 +230,16 @@ func (s *scriptedCommand) remainingResponses() int {
 }
 
 // MockTunnelService simulates the subset of tunnel-service endpoints the control-plane client calls.
+// WithConcurrentCommands permits multiple outstanding commands and matches replies by request ID.
+// Scripts using this option must specify distinct command request IDs.
+func WithStrictShardMatching() Option {
+	return func(m *MockTunnelService) { m.strictShardMatching = true }
+}
+
+func WithConcurrentCommands() Option {
+	return func(m *MockTunnelService) { m.concurrentCommands = true }
+}
+
 type MockTunnelService struct {
 	apiKey   string
 	tunnelID string
@@ -248,6 +260,8 @@ type MockTunnelService struct {
 	storage             *sharedStorage
 	autoSessionMutators bool
 	allowPending        bool
+	concurrentCommands  bool
+	strictShardMatching bool
 	tunnelMetadata      string
 	pollStatus          int
 	pollFailures        int
@@ -956,7 +970,18 @@ func (m *MockTunnelService) handleResponse(w http.ResponseWriter, r *http.Reques
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	slot := m.nextResponseSlotLocked()
+	slot := m.nextResponseSlotLocked(payload.RequestID)
+	if m.strictShardMatching && (slot == nil || slot.deliveredRequestID != payload.RequestID) {
+		http.Error(w, "unmatched response", http.StatusConflict)
+		return
+	}
+	if slot != nil && m.strictShardMatching {
+		values := r.Header.Values(wiretypes.ShardTokenHeader)
+		if len(values) != 1 || values[0] != slot.deliveredShardToken || slot.deliveredShardToken == "" {
+			http.Error(w, "shard token mismatch", http.StatusBadRequest)
+			return
+		}
+	}
 	matched := slot != nil
 	var expected ExpectedResponse
 	if matched {
@@ -1007,16 +1032,15 @@ func (m *MockTunnelService) nextCommandLocked() (json.RawMessage, <-chan struct{
 			continue
 		}
 		if slot.delivered {
+			if m.concurrentCommands {
+				continue
+			}
 			// waiting for response; no further commands until completed
 			return nil, nil, false
 		}
-		if i == 0 || m.script[i-1].completed {
+		if m.concurrentCommands || i == 0 || m.script[i-1].completed {
 			if !channelClosed(slot.deliverAfter) {
 				return nil, slot.deliverAfter, false
-			}
-			slot.delivered = true
-			if slot.noResponseExpected {
-				slot.completed = true
 			}
 			payload := slot.command
 			if slot.mutator != nil {
@@ -1025,6 +1049,28 @@ func (m *MockTunnelService) nextCommandLocked() (json.RawMessage, <-chan struct{
 					m.failf("command mutator returned nil for scripted command %d", i)
 				}
 				payload = mutated
+			}
+			if m.strictShardMatching {
+				var base wiretypes.BaseRawPolledCommand
+				if err := json.Unmarshal(payload, &base); err != nil || base.ShardToken == "" || base.RequestID == "" {
+					m.failf("invalid strict shard command %d", i)
+				}
+				for _, previous := range m.script {
+					if previous != slot && previous.deliveredRequestID == base.RequestID {
+						m.failf("duplicate strict request ID %q", base.RequestID)
+					}
+				}
+				for _, expected := range slot.expected {
+					if expected.RequestID != base.RequestID {
+						m.failf("strict expected request ID mismatch")
+					}
+				}
+				slot.deliveredRequestID = base.RequestID
+				slot.deliveredShardToken = base.ShardToken
+			}
+			slot.delivered = true
+			if slot.noResponseExpected {
+				slot.completed = true
 			}
 			cmd := cloneJSON(payload)
 			m.delivered = append(m.delivered, cloneJSON(cmd))
@@ -1036,7 +1082,7 @@ func (m *MockTunnelService) nextCommandLocked() (json.RawMessage, <-chan struct{
 	return nil, nil, false
 }
 
-func (m *MockTunnelService) nextResponseSlotLocked() *scriptedCommand {
+func (m *MockTunnelService) nextResponseSlotLocked(requestID string) *scriptedCommand {
 	for _, slot := range m.script {
 		if slot.completed {
 			continue
@@ -1046,7 +1092,13 @@ func (m *MockTunnelService) nextResponseSlotLocked() *scriptedCommand {
 			continue
 		}
 		if !slot.delivered {
+			if m.concurrentCommands {
+				continue
+			}
 			return nil
+		}
+		if m.concurrentCommands && slot.expected[slot.responseIndex].RequestID != requestID {
+			continue
 		}
 		return slot
 	}

@@ -18,6 +18,9 @@ func Options(cfg *runtimeconfig.CloudflaredConfig, opts ...fx.Option) []fx.Optio
 	if cfg == nil {
 		return append([]fx.Option{fx.Error(errors.New("tunnel-client runtime-cloudflared config is nil"))}, opts...)
 	}
+	if err := cfg.Runtime.Runtime.ValidateEffectiveConfig(cfg.Runtime.MCP, runtimeconfig.FlavorRuntimeCloudflared); err != nil {
+		return append([]fx.Option{fx.Error(err)}, opts...)
+	}
 	base := runtimeapp.Options(&cfg.Runtime,
 		fx.Supply(&cfg.Cloudflared),
 		cloudflaredruntime.Module,

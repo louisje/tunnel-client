@@ -799,7 +799,12 @@ func (b *Bridge) startProcess(done chan struct{}) {
 		b.mu.Lock()
 		b.starting = false
 		b.ready = false
-		b.lastError = err.Error()
+		// waitForExit may already have published the terminal exit while
+		// initialization was unwinding a pending RPC. Keep that lifecycle
+		// status stable; retain genuine initialization errors otherwise.
+		if b.lastError != "codex app-server exited" || !strings.HasSuffix(err.Error(), "codex app-server exited") {
+			b.lastError = err.Error()
+		}
 		b.retryAfter = time.Now().Add(startupRetryDelay)
 		b.mu.Unlock()
 		b.publish(Event{

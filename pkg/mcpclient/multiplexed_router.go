@@ -1,6 +1,7 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,12 @@ import (
 
 const multiplexedResponseLimit = 16 * 1024 * 1024
 
+// ErrMultiplexedResponseUnrepresentable means even the bounded fallback cannot
+// preserve the original JSON-RPC ID. Callers must not synthesize another reply.
+var ErrMultiplexedResponseUnrepresentable = errors.New("multiplexed response cannot preserve original ID within mailbox size limit")
+
+var errMultiplexedInitializationRequired = errors.New("MCP initialization required")
+
 // multiplexedRouter owns exactly one physical connection. It is deliberately
 // not wired into the dispatcher until lifecycle and notification policy land.
 type multiplexedRouter struct {
@@ -29,11 +36,15 @@ type multiplexedRouter struct {
 	requireInit                bool
 	rejectExternalCancellation bool
 	history                    *multiplexedHistory
+	ownsHistory                bool
+	budget                     *multiplexedMemoryBudget
 	shimInitialized            bool
 	initParams                 []byte
 	initOwner                  string
 	initResult                 []byte
-	initState                  uint8 // 0=new, 1=in flight, 2=awaiting initialized, 3=ready
+	initResultLease            *multiplexedMemoryReservation
+	initIdentityLease          *multiplexedMemoryReservation
+	initState                  uint8 // 0=new, 1=in flight, 2=awaiting initialized, 3=ready, 4=initialized write in flight
 	conn                       mcp.Connection
 	ctx                        context.Context
 	cancel                     context.CancelFunc
@@ -44,6 +55,7 @@ type multiplexedRouter struct {
 	terminal                   error
 	done                       chan struct{}
 	idle                       chan *jsonrpc.Request
+	notificationLeases         map[*jsonrpc.Request]*multiplexedMemoryReservation
 	writeSlot                  chan struct{}
 	handles                    chan struct{}
 	closeOnce                  sync.Once
@@ -57,6 +69,7 @@ type multiplexedRouter struct {
 type multiplexedPending struct {
 	observationToken protocolObservationToken
 	method           string
+	cachedInitialize bool
 	sent             bool
 	warningPending   bool
 	owner            string
@@ -64,6 +77,11 @@ type multiplexedPending struct {
 	result           chan *jsonrpc.Response
 	notifications    chan *jsonrpc.Request
 	progressToken    json.RawMessage
+	responseLease    *multiplexedMemoryReservation
+	directLease      *multiplexedMemoryReservation
+	directWriting    bool
+	directTerminal   bool
+	mailboxClosed    bool
 }
 
 func newMultiplexedRouter(parent context.Context, conn mcp.Connection, limit int) *multiplexedRouter {
@@ -76,10 +94,15 @@ func newConfiguredMultiplexedRouter(parent context.Context, conn mcp.Connection,
 	}
 	ctx, cancel := context.WithCancel(parent)
 	r := &multiplexedRouter{history: newMultiplexedHistory(multiplexedHistoryLimit), conn: conn, ctx: ctx, cancel: cancel, pending: make(map[jsonrpc.ID]*multiplexedPending), limit: limit, done: make(chan struct{}), idle: make(chan *jsonrpc.Request, limit), writeSlot: make(chan struct{}, 1)}
+	r.budget = newMultiplexedMemoryBudget(multiplexedMemoryBudgetBytes)
+	r.ownsHistory = true
 	r.logSlot = make(chan struct{}, 1)
 	r.handles = make(chan struct{}, limit+1)
 	if configure != nil {
 		configure(r)
+	}
+	if r.ownsHistory {
+		r.history.budget = r.budget
 	}
 	go r.readLoop()
 	// Closing the physical connection unblocks a pipe write even when the SDK
@@ -115,19 +138,29 @@ func (r *multiplexedRouter) startLocalConsumer(logger *slog.Logger) {
 
 func (r *multiplexedRouter) readLoop() {
 	defer close(r.done)
+	if r.ownsHistory {
+		defer r.history.Close()
+	}
+	defer r.drainIdle()
+	defer func() { r.mu.Lock(); r.clearInitCacheLocked(); r.mu.Unlock() }()
 	defer r.cancel()
 	for {
 		msg, err := r.conn.Read(r.ctx)
 		if err != nil {
 			r.retired.Store(true)
 			r.mu.Lock()
-			r.terminal = err
+			if r.terminal == nil {
+				r.terminal = err
+			}
 			if r.observation != nil {
 				for _, p := range r.pending {
 					if p.sent {
 						r.observation.failed(p.observationToken, "stdio_connection_closed", false)
 					}
 				}
+			}
+			for _, p := range r.pending {
+				r.finishDirectLocked(p)
 			}
 			clear(r.pending)
 			r.mu.Unlock()
@@ -139,35 +172,89 @@ func (r *multiplexedRouter) readLoop() {
 			p := r.pending[m.ID]
 			if p != nil {
 				delete(r.pending, m.ID)
-				oversized := len(m.Result) > multiplexedResponseLimit
-				if !oversized {
-					encoded, encodeErr := jsonrpc.EncodeMessage(m)
-					oversized = encodeErr != nil || len(encoded) > multiplexedResponseLimit
-				}
-				if oversized {
-					m = &jsonrpc.Response{ID: m.ID, Error: errors.New("multiplexed response exceeds mailbox size limit")}
-				}
-				r.observation.response(p.observationToken, m)
-				if r.requireInit && p.method == "initialize" {
-					if m.Error == nil {
-						r.initState = 2
-						r.initResult = append([]byte(nil), m.Result...)
-					} else {
-						r.initState = 0
-					}
+				childInitialized := m.Error == nil
+				if multiplexedResponseSizeLowerBound(m, p.original) > int64(multiplexedResponseLimit) {
+					r.observation.response(p.observationToken, &jsonrpc.Response{ID: m.ID, Error: errMultiplexedMailboxSize})
+				} else {
+					r.observation.response(p.observationToken, m)
 				}
 				restored := *m
 				restored.ID = p.original
-				p.result <- &restored
+				if r.requireInit && p.method == "initialize" && restored.Error == nil {
+					lease, ok := r.budget.tryReserve(int64(len(restored.Result)))
+					if ok {
+						r.initResultLease = lease
+					} else {
+						restored.Result = nil
+						restored.Error = ErrMultiplexedMemoryBudgetExceeded
+					}
+				}
+				delivered := r.enqueueResponseLocked(p, &restored)
+				if r.requireInit && p.method == "initialize" {
+					if delivered != nil && delivered.Error == nil {
+						r.initState = 2
+						r.initResult = append([]byte(nil), delivered.Result...)
+					} else {
+						r.initState = 0
+						r.clearInitCacheLocked()
+						// Preserve ordinary child initialization errors; retire only when delivery failed.
+						if childInitialized || delivered == nil {
+							r.cancel()
+						}
+					}
+				}
+				r.finishDirectLocked(p)
 			}
 			r.mu.Unlock()
 		case *jsonrpc.Request:
+			// Server-initiated calls are unsupported. Retire rather than
+			// accumulate unresolved SDK batch identities.
+			if m.ID.IsValid() {
+				r.retired.Store(true)
+				r.mu.Lock()
+				if r.terminal == nil {
+					r.terminal = errors.New("unsupported child request")
+				}
+				r.mu.Unlock()
+				r.cancel()
+				continue
+			}
 			r.routeNotification(m)
 		}
 	}
 }
 
+func multiplexedRequestBytes(ctx context.Context, req *jsonrpc.Request) int64 {
+	n := int64(len(req.Method)) + int64(len(muxOwner(ctx))) + 2*int64(len(req.Params))
+	if raw, ok := req.ID.Raw().(string); ok {
+		n += int64(len(raw))
+	} else {
+		n += 8
+	}
+	return n
+}
+
+// Direct callers own a reservation until the write and routing lifetime end.
+// Forwarding callers already own a lease covering their longer handle lifetime.
 func (r *multiplexedRouter) begin(ctx context.Context, req *jsonrpc.Request) (jsonrpc.ID, *multiplexedPending, error) {
+	if req == nil || !req.ID.IsValid() {
+		return jsonrpc.ID{}, nil, errors.New("multiplexer requires request ID")
+	}
+	if err := ctx.Err(); err != nil {
+		return jsonrpc.ID{}, nil, err
+	}
+	lease, ok := r.budget.tryReserve(multiplexedRequestBytes(ctx, req))
+	if !ok {
+		return jsonrpc.ID{}, nil, ErrMultiplexedMemoryBudgetExceeded
+	}
+	id, p, err := r.beginReserved(ctx, req, lease)
+	if err != nil || p.cachedInitialize {
+		lease.release()
+	}
+	return id, p, err
+}
+
+func (r *multiplexedRouter) beginReserved(ctx context.Context, req *jsonrpc.Request, lease *multiplexedMemoryReservation) (jsonrpc.ID, *multiplexedPending, error) {
 	var zero jsonrpc.ID
 	if req == nil || !req.ID.IsValid() {
 		return zero, nil, errors.New("multiplexer requires request ID")
@@ -190,9 +277,12 @@ func (r *multiplexedRouter) begin(ctx context.Context, req *jsonrpc.Request) (js
 	}
 	if r.requireInit {
 		if req.Method == "initialize" {
-			if r.initState == 3 && r.initOwner != "" && r.initOwner == muxOwner(ctx) && string(r.initParams) == string(req.Params) {
-				p := &multiplexedPending{method: req.Method, original: req.ID, result: make(chan *jsonrpc.Response, 1)}
-				p.result <- &jsonrpc.Response{ID: req.ID, Result: append([]byte(nil), r.initResult...)}
+			if r.initState == 3 && r.initOwner != "" && r.initOwner == muxOwner(ctx) && bytes.Equal(r.initParams, req.Params) {
+				p := &multiplexedPending{method: req.Method, cachedInitialize: true, original: req.ID, result: make(chan *jsonrpc.Response, 1)}
+				resp := &jsonrpc.Response{ID: req.ID, Result: r.initResult}
+
+				r.history.reserve(muxOwner(ctx), req.ID)
+				r.enqueueResponseLocked(p, resp)
 				r.mu.Unlock()
 				return zero, p, nil
 			}
@@ -200,12 +290,19 @@ func (r *multiplexedRouter) begin(ctx context.Context, req *jsonrpc.Request) (js
 				r.mu.Unlock()
 				return zero, nil, errors.New("initialize already started")
 			}
+			owner := muxOwner(ctx)
+			lease, ok := r.budget.tryReserve(int64(len(owner)) + int64(len(req.Params)))
+			if !ok {
+				r.mu.Unlock()
+				return zero, nil, ErrMultiplexedMemoryBudgetExceeded
+			}
+			r.initIdentityLease = lease
 			r.initState = 1
-			r.initOwner = muxOwner(ctx)
+			r.initOwner = owner
 			r.initParams = append([]byte(nil), req.Params...)
 		} else if req.Method != "ping" && req.Method != "server/discover" && !isSelfContainedMCPRequest(req) && r.initState != 3 {
 			r.mu.Unlock()
-			return zero, nil, errors.New("MCP initialization required")
+			return zero, nil, errMultiplexedInitializationRequired
 		}
 	}
 	r.next++
@@ -215,6 +312,17 @@ func (r *multiplexedRouter) begin(ctx context.Context, req *jsonrpc.Request) (js
 		return zero, nil, err
 	}
 	p := &multiplexedPending{method: req.Method, owner: muxOwner(ctx), original: req.ID, result: make(chan *jsonrpc.Response, 1)}
+	p.directLease = lease
+	p.directWriting = true
+	defer func() {
+		r.mu.Lock()
+		p.directWriting = false
+		if p.directTerminal {
+			p.directLease.release()
+			p.directLease = nil
+		}
+		r.mu.Unlock()
+	}()
 	p.notifications = make(chan *jsonrpc.Request, 8)
 	copyReq := *req
 	copyReq.ID = id
@@ -234,9 +342,19 @@ func (r *multiplexedRouter) begin(ctx context.Context, req *jsonrpc.Request) (js
 		return nil
 	}); err != nil {
 		r.retireWithReason(id, "stdio_write_failed")
+		r.discardMailbox(p)
 		return zero, nil, err
 	}
 	return id, p, nil
+}
+
+// Caller holds r.mu. An active write keeps its lease until it returns.
+func (r *multiplexedRouter) finishDirectLocked(p *multiplexedPending) {
+	p.directTerminal = true
+	if !p.directWriting {
+		p.directLease.release()
+		p.directLease = nil
+	}
 }
 
 func (r *multiplexedRouter) retire(id jsonrpc.ID) {
@@ -247,6 +365,7 @@ func (r *multiplexedRouter) retireWithReason(id jsonrpc.ID, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p := r.pending[id]; p != nil {
+		r.finishDirectLocked(p)
 		if p.sent && r.observation != nil {
 			r.observation.failed(p.observationToken, reason, false)
 		}
@@ -286,6 +405,13 @@ func (r *multiplexedRouter) writeChecked(ctx context.Context, msg jsonrpc.Messag
 	stop := context.AfterFunc(ctx, r.cancel)
 	err := r.conn.Write(r.ctx, msg)
 	if !stop() || err != nil {
+		if err != nil && ctx.Err() == nil {
+			r.mu.Lock()
+			if r.terminal == nil {
+				r.terminal = err
+			}
+			r.mu.Unlock()
+		}
 		r.cancel()
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -295,14 +421,24 @@ func (r *multiplexedRouter) writeChecked(ctx context.Context, msg jsonrpc.Messag
 }
 
 func (r *multiplexedRouter) await(ctx context.Context, p *multiplexedPending) (*jsonrpc.Response, error) {
+	defer r.discardMailbox(p)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	select {
 	case resp := <-p.result:
+		if resp == nil {
+			return nil, ErrMultiplexedResponseUnrepresentable
+		}
 		return resp, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-r.done:
 		select {
 		case resp := <-p.result:
+			if resp == nil {
+				return nil, ErrMultiplexedResponseUnrepresentable
+			}
 			return resp, nil
 		default:
 		}
@@ -345,15 +481,19 @@ func (r *multiplexedRouter) cancelRequest(ctx context.Context, req *jsonrpc.Requ
 	if !ok {
 		return errors.New("missing cancellation requestId")
 	}
-	decoded, err := jsonrpc.DecodeMessage(append(append([]byte(`{"jsonrpc":"2.0","method":"ping","id":`), raw...), '}'))
+	// Decode the ID directly, retaining SDK MakeID's numeric conversion.
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	id, err := jsonrpc.MakeID(value)
 	if err != nil {
 		return err
 	}
-	decodedReq, ok := decoded.(*jsonrpc.Request)
-	if !ok || !decodedReq.ID.IsValid() {
+	if !id.IsValid() {
 		return errors.New("invalid cancellation requestId")
 	}
-	id := decodedReq.ID
+
 	r.mu.Lock()
 	if !r.history.unambiguous(owner, id) {
 		r.mu.Unlock()
@@ -425,7 +565,109 @@ func (r *multiplexedRouter) initialized(ctx context.Context, req *jsonrpc.Reques
 		return err
 	}
 	r.mu.Lock()
+	if r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return io.ErrClosedPipe
+	}
 	r.initState = 3
 	r.mu.Unlock()
 	return nil
+}
+
+func multiplexedResponseOversized(m *jsonrpc.Response, original jsonrpc.ID, limit int) bool {
+	if multiplexedResponseSizeLowerBound(m, original) > int64(limit) {
+		return true
+	}
+	restored := *m
+	restored.ID = original
+	encoded, err := jsonrpc.EncodeMessage(&restored)
+	return err != nil || len(encoded) > limit
+}
+
+var errMultiplexedMailboxSize = errors.New("multiplexed response exceeds mailbox size limit")
+
+// Caller holds r.mu. A nil terminal is the existing L4 no-response sentinel.
+func (r *multiplexedRouter) enqueueResponseLocked(p *multiplexedPending, resp *jsonrpc.Response) *jsonrpc.Response {
+	if p.mailboxClosed {
+		return nil
+	}
+	if resp != nil {
+		reserve := func(v *jsonrpc.Response) error {
+			lower := multiplexedResponseSizeLowerBound(v, v.ID)
+			if lower > int64(multiplexedResponseLimit) {
+				return errMultiplexedMailboxSize
+			}
+			lease, ok := r.budget.tryReserve(lower)
+			if !ok {
+				return ErrMultiplexedMemoryBudgetExceeded
+			}
+			encoded, err := jsonrpc.EncodeMessage(v)
+			if err != nil || len(encoded) > multiplexedResponseLimit {
+				lease.release()
+				return errMultiplexedMailboxSize
+			}
+			if !lease.resizeBeforeTransfer(int64(len(encoded))) {
+				lease.release()
+				return ErrMultiplexedMemoryBudgetExceeded
+			}
+			p.responseLease = lease
+			return nil
+		}
+		if err := reserve(resp); err != nil {
+			resp = &jsonrpc.Response{ID: p.original, Error: err}
+			if reserve(resp) != nil {
+				resp = nil
+			}
+		}
+	}
+	if resp != nil && resp.Error == nil && p.method == "initialize" {
+		resp.Result = append([]byte(nil), resp.Result...)
+	}
+	p.result <- resp
+	return resp
+}
+
+func (r *multiplexedRouter) discardMailbox(p *multiplexedPending) {
+	if p == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p.method == "initialize" && !p.cachedInitialize && r.initState == 2 && !p.mailboxClosed {
+		select {
+		case resp := <-p.result:
+			if resp != nil && resp.Error == nil {
+				r.cancel()
+			}
+		default:
+		}
+	}
+	p.mailboxClosed = true
+	select {
+	case <-p.result:
+	default:
+	}
+	for {
+		select {
+		case n := <-p.notifications:
+			r.releaseNotificationLocked(n)
+		default:
+			goto drained
+		}
+	}
+drained:
+	p.responseLease.release()
+	p.responseLease = nil
+}
+
+// Caller holds r.mu. Mailbox leases are independent of the cache.
+func (r *multiplexedRouter) clearInitCacheLocked() {
+	r.initState = 0
+	r.initResult = nil
+	r.initParams = nil
+	r.initOwner = ""
+	r.initResultLease.release()
+	r.initResultLease = nil
+	r.initIdentityLease.release()
+	r.initIdentityLease = nil
 }

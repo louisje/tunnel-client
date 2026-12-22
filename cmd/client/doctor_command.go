@@ -22,9 +22,9 @@ import (
 
 	"github.com/openai/tunnel-client/pkg/codexplugin"
 	"github.com/openai/tunnel-client/pkg/config"
- "github.com/openai/tunnel-client/pkg/shell2exec"
 	tclog "github.com/openai/tunnel-client/pkg/log"
 	"github.com/openai/tunnel-client/pkg/oauth"
+	"github.com/openai/tunnel-client/pkg/shell2exec"
 	tctransport "github.com/openai/tunnel-client/pkg/transport"
 )
 
@@ -677,30 +677,43 @@ func doctorCodexCheck(lookupEnv func(string) (string, bool)) doctorCheck {
 // doctorMSYS2Interpreter reports the explicitly configured MSYS2 interpreter.
 // It never guesses a root directory from PATH or a script location.
 func doctorMSYS2Interpreter(_ string, shebang string, _ []string) []string {
- if !shell2exec.Active() { return nil }
- root := strings.TrimSpace(os.Getenv("MSYS2_ROOT"))
- if root == "" { return []string{"MSYS2 environment detected but MSYS2_ROOT is not set"} }
- if !filepath.IsAbs(root) { return []string{"MSYS2_ROOT is not an absolute path: "+root} }
- args, err := parseStdioCommandArgv(shebang)
- if err != nil || len(args) == 0 { return []string{"MSYS2 shebang parsing: invalid interpreter"} }
- path := strings.ReplaceAll(args[0], "\\", "/")
- executable := ""
- switch path {
- case "/usr/bin/bash", "/bin/bash": executable = "bash.exe"
- case "/usr/bin/env", "/bin/env": executable = "env.exe"
- default: return nil
- }
- resolved := filepath.Join(root, "usr", "bin", executable)
- result := []string{"MSYS2 root: "+root, "resolved shebang interpreter: "+resolved}
- if info, err := os.Stat(resolved); err != nil || info.IsDir() {
-  result = append(result, "interpreter not found: "+resolved)
- }
- if executable == "env.exe" && len(args) > 1 && args[1] == "bash" {
-  bash := filepath.Join(root, "usr", "bin", "bash.exe")
-  result = append(result, "resolved env bash: "+bash)
-  if info, err := os.Stat(bash); err != nil || info.IsDir() { result = append(result, "env bash not found: "+bash) }
- }
- return result
+	if !shell2exec.Active() {
+		return nil
+	}
+	root := strings.TrimSpace(os.Getenv("MSYS2_ROOT"))
+	if root == "" {
+		return []string{"MSYS2 environment detected but MSYS2_ROOT is not set"}
+	}
+	if !filepath.IsAbs(root) {
+		return []string{"MSYS2_ROOT is not an absolute path: " + root}
+	}
+	args, err := parseStdioCommandArgv(shebang)
+	if err != nil || len(args) == 0 {
+		return []string{"MSYS2 shebang parsing: invalid interpreter"}
+	}
+	path := strings.ReplaceAll(args[0], "\\", "/")
+	executable := ""
+	switch path {
+	case "/usr/bin/bash", "/bin/bash":
+		executable = "bash.exe"
+	case "/usr/bin/env", "/bin/env":
+		executable = "env.exe"
+	default:
+		return nil
+	}
+	resolved := filepath.Join(root, "usr", "bin", executable)
+	result := []string{"MSYS2 root: " + root, "resolved shebang interpreter: " + resolved}
+	if info, err := os.Stat(resolved); err != nil || info.IsDir() {
+		result = append(result, "interpreter not found: "+resolved)
+	}
+	if executable == "env.exe" && len(args) > 1 && args[1] == "bash" {
+		bash := filepath.Join(root, "usr", "bin", "bash.exe")
+		result = append(result, "resolved env bash: "+bash)
+		if info, err := os.Stat(bash); err != nil || info.IsDir() {
+			result = append(result, "env bash not found: "+bash)
+		}
+	}
+	return result
 }
 
 // doctorStdioExecutableEvidence diagnoses command lookup without launching it.
@@ -756,20 +769,29 @@ func doctorStdioExecutableEvidence(command string) []string {
 }
 
 func doctorStdioCommandCheck(command string) doctorCheck {
- resolved, err := preflightStdioCommand(command)
- if shell2exec.Active() {
-  args, parseErr := parseStdioCommandArgv(command)
-  if parseErr != nil { err = parseErr } else {
-   cmd, resolveErr := shell2exec.Resolve(args)
-   if resolveErr != nil { err = resolveErr } else if cmd.Err != nil { err = cmd.Err } else { resolved = cmd.Path; err = nil }
-  }
- }
+	resolved, err := preflightStdioCommand(command)
+	if shell2exec.Active() {
+		args, parseErr := parseStdioCommandArgv(command)
+		if parseErr != nil {
+			err = parseErr
+		} else {
+			cmd, resolveErr := shell2exec.Resolve(args)
+			if resolveErr != nil {
+				err = resolveErr
+			} else if cmd.Err != nil {
+				err = cmd.Err
+			} else {
+				resolved = cmd.Path
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return doctorCheck{
-			ID:      "mcp_command_executable",
-			Status:  doctorStatusFail,
-			Summary: err.Error(),
-			Why:     "stdio MCP targets are spawned as local child processes during `tunnel-client run`; if the executable is missing or not executable, the daemon stays up but requests through that MCP target fail immediately.",
+			ID:       "mcp_command_executable",
+			Status:   doctorStatusFail,
+			Summary:  err.Error(),
+			Why:      "stdio MCP targets are spawned as local child processes during `tunnel-client run`; if the executable is missing or not executable, the daemon stays up but requests through that MCP target fail immediately.",
 			Evidence: append([]string{command, err.Error()}, doctorStdioExecutableEvidence(command)...),
 			Next: []string{
 				"install the command or fix the first executable token in mcp.command",

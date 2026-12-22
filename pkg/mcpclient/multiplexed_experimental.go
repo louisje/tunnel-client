@@ -8,8 +8,16 @@ import (
 // NewExperimentalMultiplexedTransport creates an isolated single-generation
 // transport for integration testing. It is not selected by runtime config.
 // Logical Connect requires a cancelable owner context; cancel it or Close.
-func NewExperimentalMultiplexedTransport(ctx context.Context, conn mcp.Connection, limit int) (ForwardingTransport, func()) {
-	r := newMultiplexedRouter(ctx, conn, limit)
+type ExperimentalMultiplexedOptions struct {
+	RequireInitialization bool
+}
+
+func NewExperimentalMultiplexedTransport(ctx context.Context, conn mcp.Connection, limit int, options ...ExperimentalMultiplexedOptions) (ForwardingTransport, func()) {
+	r := newConfiguredMultiplexedRouter(ctx, conn, limit, func(r *multiplexedRouter) {
+		for _, opt := range options {
+			r.requireInit = opt.RequireInitialization
+		}
+	})
 	return &multiplexedForwardingTransport{router: r}, r.Close
 }
 

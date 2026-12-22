@@ -2623,6 +2623,44 @@ func TestProcessorForwardResponsesStopsOnReadError(t *testing.T) {
 	requireTunnelFailure(t, rpcResp, tunnelFailure{Version: 1, Source: tunnelFailureSourceClientInternal, TransportErrorKind: transportErrorKindUnknown})
 }
 
+func TestProcessorForwardResponsesSuppressesUnrepresentableFallback(t *testing.T) {
+	t.Parallel()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	responder := newRecordingResponder()
+
+	callID, err := jsonrpc.MakeID("read-error")
+	require.NoError(t, err)
+
+	transport := &stubForwardingTransport{conn: &scriptedForwardingConnection{
+		statusCode: http.StatusOK,
+		readSteps:  []readStep{{err: mcpclient.ErrMultiplexedResponseUnrepresentable}},
+	}}
+
+	meterProvider := newTestMeterProvider(t)
+	processor, err := NewProcessor(processorParams{
+		Logger:          logger,
+		ChannelBindings: newTestChannelBindings(transport),
+		TunnelResponder: responder,
+		MCPConfig:       newTestMCPConfig(t, time.Second),
+		OAuthHTTPClient: &http.Client{},
+		ControlPlaneCfg: newTestControlPlaneConfig(t),
+		MeterProvider:   meterProvider,
+	})
+	require.NoError(t, err)
+
+	cmd := &fakePolledCommand{
+		id:         types.RequestID("read-error-request"),
+		message:    &jsonrpc.Request{ID: callID, Method: "ping"},
+		enqueuedAt: time.Now(),
+		polledAt:   time.Now(),
+		shardToken: "shard-read-error",
+	}
+
+	require.NoError(t, processor.Process(context.Background(), cmd))
+	require.Empty(t, responder.responses)
+}
+
 func TestProcessorForwardResponsesPostFailureStopsForwarding(t *testing.T) {
 	t.Parallel()
 
@@ -4468,4 +4506,255 @@ func TestProcessorUnverifiedCancellationAck(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, got.response.ResponseCode())
 	require.EqualValues(t, 1, transport.rejected.Load())
 	require.Zero(t, transport.calls.Load())
+}
+
+type budgetFixtureTransport struct{ mcpclient.ForwardingTransport }
+
+func (budgetFixtureTransport) JSONRPCResponseLimit() int { return 256 }
+
+func TestProcessorTerminalResponseBudget(t *testing.T) {
+	for _, bounded := range []bool{true, false} {
+		for _, stage := range []string{"connect", "write", "read", "preserved", "success", "admission", "admission-small", "mismatched", "invalid"} {
+			t.Run(fmt.Sprintf("%t/%s", bounded, stage), func(t *testing.T) {
+				id, e := jsonrpc.MakeID(strings.Repeat("x", 512))
+				require.NoError(t, e)
+				if stage == "admission-small" || stage == "mismatched" || stage == "invalid" {
+					id, e = jsonrpc.MakeID("small")
+					require.NoError(t, e)
+				}
+				c := &scriptedForwardingConnection{statusCode: http.StatusOK}
+				var transport mcpclient.ForwardingTransport = &stubForwardingTransport{conn: c}
+				switch stage {
+				case "connect":
+					transport = &failingForwardingTransport{err: io.ErrClosedPipe}
+				case "admission", "admission-small":
+					c.writeErr = mcpclient.ErrMultiplexedMemoryBudgetExceeded
+				case "write":
+					c.writeErr = io.ErrClosedPipe
+				case "read":
+					c.readSteps = []readStep{{err: io.ErrClosedPipe}}
+				case "preserved":
+					payload, e := jsonrpc.EncodeMessage(&jsonrpc.Response{ID: id, Error: &jsonrpc.Error{Code: -32002, Message: "init"}})
+					require.NoError(t, e)
+					c.preservedError = mcpclient.NewPreservedMCPError(payload, -32002)
+					c.statusCode = 409
+				case "mismatched", "invalid":
+					wrong, _ := jsonrpc.MakeID(strings.Repeat("z", 512))
+					if stage == "invalid" {
+						wrong = jsonrpc.ID{}
+					}
+					c.readSteps = []readStep{{msg: &jsonrpc.Response{ID: wrong, Result: []byte("\"" + strings.Repeat("x", 512) + "\"")}}}
+				case "success":
+					c.readSteps = []readStep{{msg: &jsonrpc.Response{ID: id, Result: []byte("{}")}}}
+				}
+				if bounded {
+					transport = budgetFixtureTransport{transport}
+				}
+				responder := newRecordingResponder()
+				processor, e := NewProcessor(processorParams{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ChannelBindings: newTestChannelBindings(transport), TunnelResponder: responder, MCPConfig: newTestMCPConfig(t, time.Second), OAuthHTTPClient: &http.Client{}, ControlPlaneCfg: newTestControlPlaneConfig(t), MeterProvider: newTestMeterProvider(t)})
+				require.NoError(t, e)
+				cmd := &fakePolledCommand{id: types.RequestID("budget"), message: &jsonrpc.Request{ID: id, Method: "ping"}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "budget"}
+				require.NoError(t, processor.Process(context.Background(), cmd))
+				if bounded && stage != "admission-small" && stage != "mismatched" && stage != "invalid" {
+					require.Empty(t, responder.responses)
+					if stage != "connect" {
+						c.mu.Lock()
+						closed := c.closed
+						c.mu.Unlock()
+						require.True(t, closed)
+					}
+				} else {
+					got := responder.waitForResponse(t)
+					require.Equal(t, id, decodeJSONRPCResponse(t, got.response.Payload()).ID)
+					if stage == "admission" || stage == "admission-small" {
+						c.mu.Lock()
+						closed := c.closed
+						c.mu.Unlock()
+						require.True(t, closed)
+					}
+				}
+			})
+		}
+	}
+}
+
+type shimCancelConnection struct {
+	mcpclient.ForwardingConnection
+	cancel context.CancelFunc
+}
+
+func (c shimCancelConnection) Write(ctx context.Context, h http.Header, msg jsonrpc.Message) (mcpclient.ForwardingWriteResult, error) {
+	result, err := c.ForwardingConnection.Write(ctx, h, msg)
+	c.cancel()
+	return result, err
+}
+
+type shimCancelTransport struct {
+	mcpclient.ForwardingTransport
+	cancel context.CancelFunc
+}
+
+func (t shimCancelTransport) Connect(ctx context.Context) (mcpclient.ForwardingConnection, error) {
+	c, e := t.ForwardingTransport.Connect(ctx)
+	if e != nil {
+		return nil, e
+	}
+	return shimCancelConnection{c, t.cancel}, nil
+}
+
+func TestProcessorMultiplexedShimRelease(t *testing.T) {
+	for _, stage := range []string{"cancel", "early", "post-failure", "success"} {
+		t.Run(stage, func(t *testing.T) {
+			life, stop := context.WithCancel(context.Background())
+			defer stop()
+			a, b := mcp.NewInMemoryTransports()
+			conn, e := a.Connect(life)
+			require.NoError(t, e)
+			peer, e := b.Connect(life)
+			require.NoError(t, e)
+			defer peer.Close()
+			transport, closeTransport := mcpclient.NewExperimentalMultiplexedTransport(life, conn, 4, mcpclient.ExperimentalMultiplexedOptions{RequireInitialization: true})
+			defer closeTransport()
+			// Hold one 15 MiB ID shim (about 30 MiB retained) while the dispatcher
+			// exercises a smaller shim; a subsequent probe detects leaked ownership.
+			large, _ := jsonrpc.MakeID(strings.Repeat("x", 15*1024*1024))
+			req := &jsonrpc.Request{ID: large, Method: "tools/call"}
+			acquire := func() (*mcpclient.PreservedMCPError, error) {
+				c, e := transport.Connect(life)
+				if e != nil {
+					return nil, e
+				}
+				defer c.Close()
+				result, e := c.Write(life, nil, req)
+				return result.PreservedError, e
+			}
+			held, e := acquire()
+			require.NoError(t, e)
+			require.NotNil(t, held)
+			defer held.Release()
+			// Dispatcher uses a smaller shim; repeat with a near-full held reservation
+			// and a probe that is sensitive to leaked ownership.
+			ctx, cancel := context.WithCancel(life)
+			defer cancel()
+			var tr mcpclient.ForwardingTransport = transport
+			if stage == "cancel" {
+				tr = shimCancelTransport{tr, cancel}
+			}
+			if stage == "early" {
+				tr = budgetFixtureTransport{tr}
+			}
+			responder := newRecordingResponder()
+			params := processorParams{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ChannelBindings: newTestChannelBindings(tr), TunnelResponder: responder, MCPConfig: newTestMCPConfig(t, time.Second), OAuthHTTPClient: &http.Client{}, ControlPlaneCfg: newTestControlPlaneConfig(t), MeterProvider: newTestMeterProvider(t)}
+			if stage == "post-failure" {
+				params.TunnelResponder = &failingResponder{err: io.ErrClosedPipe}
+			}
+			processor, e := NewProcessor(params)
+			require.NoError(t, e)
+			// 15 MiB request + 30 MiB shim + held 30 MiB would fail admission;
+			// use 10 MiB ID (30 MiB combined), then probe with 11 MiB.
+			id, _ := jsonrpc.MakeID(strings.Repeat("y", 10*1024*1024))
+			cmd := &fakePolledCommand{id: types.RequestID("shim-release"), message: &jsonrpc.Request{ID: id, Method: "tools/call"}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "shim"}
+			e = processor.Process(ctx, cmd)
+			if stage == "cancel" || stage == "post-failure" {
+				require.Error(t, e)
+			} else {
+				require.NoError(t, e)
+			}
+			if stage == "success" {
+				require.NotEmpty(t, responder.responses)
+			} else {
+				require.Empty(t, responder.responses)
+			}
+			probe, _ := jsonrpc.MakeID(strings.Repeat("z", 11*1024*1024))
+			c, e := transport.Connect(life)
+			require.NoError(t, e)
+			defer c.Close()
+			result, e := c.Write(life, nil, &jsonrpc.Request{ID: probe, Method: "tools/call"})
+			require.NoError(t, e)
+			require.NotNil(t, result.PreservedError)
+			result.PreservedError.Release()
+		})
+	}
+}
+
+func TestProcessorMultiplexedConcurrentLargeResponses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	tr, closeTransport := mcpclient.NewExperimentalMultiplexedTransport(ctx, conn, 4)
+	defer closeTransport()
+	responder := newRecordingResponder()
+	processor, e := NewProcessor(processorParams{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ChannelBindings: newTestChannelBindings(tr), TunnelResponder: responder, MCPConfig: newTestMCPConfig(t, 4*time.Second), OAuthHTTPClient: &http.Client{}, ControlPlaneCfg: newTestControlPlaneConfig(t), MeterProvider: newTestMeterProvider(t)})
+	require.NoError(t, e)
+	done := make(chan error, 2)
+	expected := map[types.RequestID][]byte{}
+	responseFor := map[string][]byte{}
+	for _, name := range []string{"large-a", "large-b"} {
+		id, _ := jsonrpc.MakeID(name)
+		payload := []byte(`"` + strings.Repeat(name, (256<<10)/len(name)) + `"`)
+		result := []byte(`"` + strings.Repeat("response-"+name, (256<<10)/len("response-"+name)) + `"`)
+		expected[types.RequestID(name)] = result
+		responseFor[string(payload)] = result
+		cmd := &fakePolledCommand{id: types.RequestID(name), message: &jsonrpc.Request{ID: id, Method: "ping", Params: payload}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "stress"}
+		go func() { done <- processor.Process(ctx, cmd) }()
+	}
+	first, e := peer.Read(ctx)
+	require.NoError(t, e)
+	second, e := peer.Read(ctx)
+	require.NoError(t, e)
+	x, y := first.(*jsonrpc.Request), second.(*jsonrpc.Request)
+	require.NotEqual(t, x.ID, y.ID)
+	require.NotEqual(t, string(x.Params), string(y.Params))
+	require.Contains(t, responseFor, string(x.Params))
+	require.Contains(t, responseFor, string(y.Params))
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: y.ID, Result: responseFor[string(y.Params)]}))
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: x.ID, Result: responseFor[string(x.Params)]}))
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	for _, got := range responder.waitForResponses(t, 2) {
+		payload, ok := expected[got.requestID]
+		require.True(t, ok)
+		delete(expected, got.requestID)
+		response := decodeJSONRPCResponse(t, got.response.Payload())
+		require.Equal(t, string(got.requestID), response.ID.Raw())
+		require.Equal(t, payload, []byte(response.Result))
+		require.NoError(t, response.Error)
+	}
+	require.Empty(t, expected)
+	require.Empty(t, responder.responses)
+}
+
+func TestProcessorMultiplexedNormalizedFaultPost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	tr, closeTransport := mcpclient.NewExperimentalMultiplexedTransport(ctx, conn, 4)
+	defer closeTransport()
+	responder := newRecordingResponder()
+	processor, e := NewProcessor(processorParams{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ChannelBindings: newTestChannelBindings(tr), TunnelResponder: responder, MCPConfig: newTestMCPConfig(t, 4*time.Second), OAuthHTTPClient: &http.Client{}, ControlPlaneCfg: newTestControlPlaneConfig(t), MeterProvider: newTestMeterProvider(t)})
+	require.NoError(t, e)
+	id, _ := jsonrpc.MakeID("fault-post")
+	cmd := &fakePolledCommand{id: types.RequestID("fault-post"), message: &jsonrpc.Request{ID: id, Method: "ping"}, enqueuedAt: time.Now(), polledAt: time.Now(), shardToken: "stress"}
+	done := make(chan error, 1)
+	go func() { done <- processor.Process(ctx, cmd) }()
+	_, e = peer.Read(ctx)
+	require.NoError(t, e)
+	require.NoError(t, peer.Close())
+	require.NoError(t, <-done)
+	got := responder.waitForResponses(t, 1)[0]
+	require.Equal(t, types.RequestID("fault-post"), got.requestID)
+	response := decodeJSONRPCResponse(t, got.response.Payload())
+	require.Equal(t, id, response.ID)
+	require.Error(t, response.Error)
+	require.Empty(t, responder.responses)
 }

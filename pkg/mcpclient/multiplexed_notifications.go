@@ -72,27 +72,44 @@ func (r *multiplexedRouter) routeNotification(n *jsonrpc.Request) {
 			r.notificationDrops++
 			return
 		}
+		var replacement int64
 		if field == "progressToken" {
 			if len(p.progressToken) == 0 {
 				r.notificationDrops++
 				return
 			}
-			params[field] = p.progressToken
+			replacement = multiplexedRawSize(p.progressToken)
 		} else {
 			if !p.warningPending {
 				r.notificationDrops++
 				return
 			}
 			p.warningPending = false
+			replacement = multiplexedIDSize(p.original)
+		}
+		lower := multiplexedRewriteSize(params, field, replacement)
+		if lower > multiplexedNotificationMaxBytes || len(p.notifications) == cap(p.notifications) {
+			r.notificationDrops++
+			return
+		}
+		lease, ok := r.budget.tryReserve(int64(len(n.Method)) + lower)
+		if !ok {
+			r.notificationDrops++
+			return
+		}
+		if field == "progressToken" {
+			params[field] = p.progressToken
+		} else {
 			params[field], _ = json.Marshal(p.original.Raw())
 		}
 		copyN := *n
-		copyN.Params, _ = json.Marshal(params)
-		select {
-		case p.notifications <- &copyN:
-		default:
+		copyN.Params, err = json.Marshal(params)
+		if err != nil || len(copyN.Params) > multiplexedNotificationMaxBytes || !lease.resizeBeforeTransfer(int64(len(n.Method)+len(copyN.Params))) {
+			lease.release()
 			r.notificationDrops++
+			return
 		}
+		r.publishNotificationLocked(p.notifications, &copyN, lease)
 	default:
 		if n.Method != "notifications/terminal-toolkit/test" && n.Method != "notifications/terminal-toolkit/execution" {
 			r.notificationDrops++
@@ -100,11 +117,7 @@ func (r *multiplexedRouter) routeNotification(n *jsonrpc.Request) {
 		}
 		r.idleReceived++
 		// Local mailbox only. Never attach unsolicited data to a hosted request.
-		select {
-		case r.idle <- &jsonrpc.Request{Method: n.Method}:
-		default:
-			r.notificationDrops++
-		}
+		r.enqueueNotificationLocked(r.idle, &jsonrpc.Request{Method: n.Method})
 	}
 }
 
@@ -122,6 +135,7 @@ func (r *multiplexedRouter) consumeLocalNotifications(logger *slog.Logger) {
 			return
 		case n := <-r.idle:
 			method := n.Method
+			r.releaseNotification(n)
 			r.mu.Lock()
 			r.idleDequeued++
 			r.mu.Unlock()
@@ -161,5 +175,51 @@ func (r *multiplexedRouter) logLocal(write func()) {
 	select {
 	case <-done:
 	case <-r.ctx.Done():
+	}
+}
+
+func (r *multiplexedRouter) enqueueNotificationLocked(q chan *jsonrpc.Request, n *jsonrpc.Request) {
+	if len(q) == cap(q) {
+		r.notificationDrops++
+		return
+	}
+	lease, ok := r.budget.tryReserve(int64(len(n.Method)) + int64(len(n.Params)))
+	if !ok {
+		r.notificationDrops++
+		return
+	}
+	r.publishNotificationLocked(q, n, lease)
+}
+func (r *multiplexedRouter) publishNotificationLocked(q chan *jsonrpc.Request, n *jsonrpc.Request, lease *multiplexedMemoryReservation) {
+	if r.notificationLeases == nil {
+		r.notificationLeases = make(map[*jsonrpc.Request]*multiplexedMemoryReservation)
+	}
+	r.notificationLeases[n] = lease
+	select {
+	case q <- n:
+	default:
+		r.releaseNotificationLocked(n)
+		r.notificationDrops++
+	}
+}
+func (r *multiplexedRouter) releaseNotificationLocked(n *jsonrpc.Request) {
+	r.notificationLeases[n].release()
+	delete(r.notificationLeases, n)
+}
+func (r *multiplexedRouter) releaseNotification(n *jsonrpc.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.releaseNotificationLocked(n)
+}
+func (r *multiplexedRouter) drainIdle() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		select {
+		case n := <-r.idle:
+			r.releaseNotificationLocked(n)
+		default:
+			return
+		}
 	}
 }
