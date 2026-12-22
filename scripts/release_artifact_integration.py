@@ -47,12 +47,15 @@ def require(ok, reason):
 def snapshot(directory, flavor):
     """Local collector snapshot. An operator must approve its digest separately."""
     directory = Path(directory)
+    policy=decode(read(directory/"package/release-policy.json"))
+    from release_platform import Target
+    target=Target(policy["platform"])
     names = ["source.json", "build.json", "admission.json", "views.json",
              "output.json", "metadata.txt", "version.txt", "runtime",
              "package/release-policy.json", "package/release-evidence.json",
-             "package/" + archive.BINARIES[flavor]]
+             "package/" + archive.BINARIES[flavor]+target.extension]
     if flavor != "runtime":
-        names += ["package/" + n for n in ("cloudflared", "cloudflared-manifest.json",
+        names += ["package/" + n for n in ("cloudflared"+target.extension, "cloudflared-manifest.json",
                   "cloudflared-provenance.json", "cloudflared-closure.json", "cloudflared-metadata.txt")]
     if flavor == "full":
         names += ["package/adminui-provenance.json"]
@@ -95,22 +98,37 @@ def admit(directory, flavor, pinset, independent_pin):
             and sha(canonical(receipt["closure"])) == receipt["closureSHA256"] == policy["closureSHA256"],
             "release receipt binding mismatch")
     source_binding(raw("source.json"), views["files"]["src"], policy["head"])
-    require(all(build["effective"][k] == v for k, v in
-                {"GOOS": "linux", "GOARCH": "arm64"}.items())
-            and policy["platform"] == "linux/arm64", "platform mismatch")
+    from release_platform import Target
+    target=Target(policy["platform"])
+    require(all(build["effective"][k] == v for k,v in
+                {"GOOS":target.goos,"GOARCH":target.goarch}.items()),"platform mismatch")
     binary = raw("runtime")
-    require(sha(binary) == output["binarySHA256"] == sha(raw("package/" + archive.BINARIES[flavor])),
+    require(sha(binary) == output["binarySHA256"] == sha(raw("package/" + archive.BINARIES[flavor]+target.extension)),
             "output transaction mismatch")
     evidence = decode(raw("package/release-evidence.json"))
     require(evidence["flavor"] == flavor and evidence["head"] == policy["head"]
             and evidence["platform"] == policy["platform"] and evidence["policySHA256"] == sha(policy_raw)
             and evidence["admissionSHA256"] == output["admissionSHA256"]
             and evidence["buildSHA256"] == output["buildSHA256"], "release evidence mismatch")
+    import build_provenance as bp
+    from release_platform import recorded_mode
+    bp.verify_binary_metadata(build,raw("metadata.txt").decode())
+    mode=recorded_mode(build)
+    if evidence.get("schemaVersion")==2:
+        require(mode=="cross" and evidence.get("verification")=="cross-metadata-only" and raw("version.txt")==b""
+                and output.get("verification")=="cross-metadata-only", "cross verification mismatch")
+    else:
+        require(mode=="native" and evidence.get("schemaVersion")==1 and bool(raw("version.txt").strip())
+                and output.get("verification","native")=="native", "native verification missing")
+    from release_platform import verify_executable
+    verify_executable(binary,target)
+    if mode=="native":
+        bp.verify_version_output(build,policy["head"],raw("version.txt").decode())
     expected_names = {n.removeprefix("package/") for n in pins if n.startswith("package/")}
     expected_names.remove("release-evidence.json")
     require(set(evidence["files"]) == expected_names and all(
         sha(raw("package/" + n)) == h for n, h in evidence["files"].items()), "package inventory mismatch")
-    for name, key in (("adminui-provenance.json", "uiSHA256"), ("cloudflared", "companionSHA256"),
+    for name, key in (("adminui-provenance.json", "uiSHA256"), ("cloudflared"+target.extension, "companionSHA256"),
                       ("cloudflared-manifest.json", "companionManifestSHA256"),
                       ("cloudflared-provenance.json", "companionRecordSHA256")):
         require((sha(raw("package/" + name)) if "package/" + name in pins else None) == policy[key],
@@ -123,5 +141,10 @@ def admit(directory, flavor, pinset, independent_pin):
                 and companion["build"]["closureSHA256"] == sha(raw("package/cloudflared-closure.json"))
                 and companion["build"]["metadataSHA256"] == sha(raw("package/cloudflared-metadata.txt")),
                 "companion proof mismatch")
+        verify_executable(raw("package/cloudflared"+target.extension),target)
+        version=companion["build"]["versionOutput"]
+        require(companion["platform"]==target.platform and
+            ((isinstance(version,str) and bool(version)) if mode=="native" else version is None),
+            "companion verification mode mismatch")
         metadata_modules(raw("package/cloudflared-metadata.txt"), decode(raw("package/cloudflared-closure.json"))["modules"])
     return source, build, receipt, policy

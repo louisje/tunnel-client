@@ -17,7 +17,7 @@ ENV={"CONTROL_PLANE_TUNNEL_ID":"tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
      "MCP_COMMAND":"nonexistent-artifact-probe hidden-argument"}
 
 
-def run_sealed(binary, args):
+def run_sealed(binary, args, env=None):
     fd=os.memfd_create("release-diagnostic",os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
     try:
         view=memoryview(binary)
@@ -29,14 +29,17 @@ def run_sealed(binary, args):
         seals=fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL
         fcntl.fcntl(fd,fcntl.F_ADD_SEALS,seals)
         require(fcntl.fcntl(fd,fcntl.F_GET_SEALS)&seals==seals,"diagnostic snapshot seals")
-        return subprocess.run([f"/proc/self/fd/{fd}",*args],env=ENV,pass_fds=(fd,),
+        return subprocess.run([f"/proc/self/fd/{fd}",*args],env=ENV if env is None else env,pass_fds=(fd,),
             stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
     finally:
         os.close(fd)
 
 
 def collect(root,flavor,pins,pin,bundle):
-    _,_,_,_=admit(root,flavor,pins,pin)
+    _,build,_,_=admit(root,flavor,pins,pin)
+    from release_platform import recorded_mode
+    if recorded_mode(build)!="native":
+        raise ValueError("native effective config acceptance required")
     hashes=json.loads(pins)
     binary=pinned_read(Path(root)/"runtime",hashes["runtime"])
     bundle=Path(bundle)

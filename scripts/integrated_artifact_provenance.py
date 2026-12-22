@@ -155,7 +155,10 @@ def check_source_build(source, build):
             or (s["release"] and s["dirty"]) or not isinstance(s["files"], list)
             or not isinstance(s["excludedUntracked"], list)):
         raise ValueError("invalid source/build evidence schema")
-    if (not isinstance(b["toolchain"], dict) or set(b["toolchain"]) != {"version", "launcherSHA256"}
+    if (not isinstance(b["toolchain"], dict)
+            or set(b["toolchain"]) not in ({"version", "launcherSHA256"},
+                                             {"version", "launcherSHA256", "host"})
+            or b["toolchain"].get("host", "linux/arm64") not in ("linux/amd64", "linux/arm64")
             or not isinstance(b["effective"], dict)
             or not all(type(k) is str and type(v) is str for k,v in b["effective"].items())
             or not isinstance(b["locks"], dict) or set(b["locks"]) != {"go.mod", "go.sum"}

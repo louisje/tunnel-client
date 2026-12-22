@@ -55,12 +55,16 @@ def main(base, go, *, provider_factory=None, release_admission=None, source_root
         from release_matrix_admission import admit_source
         admit_source(source_root, source, release_admission.policy, release_admission.policy_pin)
     head = json.loads(source)["head"]
+    target = "linux/arm64"
+    if release_admission is not None:
+        from release_matrix_admission import load_policy
+        target = load_policy(release_admission.policy, release_admission.policy_pin)["platform"]
     cache = base / "plan-cache"
     cache.mkdir()
     try:
         authorization = authorize(generation, tuple(roots[n] for n in ("src", "go", "modules")),
                                   source, raw, head, flavor, cache,
-                                  source_pin=sha(source), views_pin=sha(raw))
+                                  source_pin=sha(source), views_pin=sha(raw), target=target)
     finally:
         shutil.rmtree(cache)
     try:
@@ -74,10 +78,10 @@ def main(base, go, *, provider_factory=None, release_admission=None, source_root
                            "views.json": result["views"], "build.json": result["build"],
                            "admission.json": result["receipt"],
                            "metadata.txt": result["metadata"].encode(),
-                           "version.txt": result["version"].encode()}.items():
+                           "version.txt": (result["version"] or "").encode()}.items():
             (evidence / name).write_bytes(data)
         (evidence / "output.json").write_bytes(canonical(dict(
-            schemaVersion=1, binarySHA256=result["binarySHA256"],
+            schemaVersion=1, verification=result.get("verification","native"), binarySHA256=result["binarySHA256"],
             admissionSHA256=sha(result["receipt"]), buildSHA256=sha(result["build"]))))
         if release_admission is not None:
             from release_matrix_admission import release_outputs

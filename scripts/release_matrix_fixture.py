@@ -16,7 +16,9 @@ from release_matrix_admission import admit_source, go_view_digest, WORKFLOW
 from source_provenance import canonical, capture
 
 
-def prepare(base):
+def prepare(base, target="linux/arm64"):
+    from release_platform import Target
+    target=Target(target).platform
     base=Path(base).resolve(strict=True)
     checkout=base/"checkout"
     source=canonical(capture(checkout,release=True))
@@ -31,12 +33,12 @@ def prepare(base):
     cache=base/"policy-cache";cache.mkdir()
     try:
         auth=authorize(object(),roots,source,views,json.loads(source)["head"],"runtime",cache,
-                       source_pin=sha(source),views_pin=sha(views))
+                       source_pin=sha(source),views_pin=sha(views),target=target)
     finally:
         shutil.rmtree(cache)
     receipt=json.loads(auth.receipt)
     policy=canonical(dict(schemaVersion=1,sourceSHA256=sha(source),head=receipt["head"],
-        workflowSHA256=sha((checkout/WORKFLOW).read_bytes()),platform="linux/arm64",flavor="runtime",
+        workflowSHA256=sha((checkout/WORKFLOW).read_bytes()),platform=target,flavor="runtime",
         goViewSHA256=go_view_digest(json.loads(views)),buildSHA256=receipt["buildSHA256"],
         closureSHA256=receipt["closureSHA256"],uiSHA256=None,companionSHA256=None,
         companionManifestSHA256=None,companionRecordSHA256=None))
@@ -47,4 +49,4 @@ def prepare(base):
     print("LOCAL_FIXTURE_POLICY_PIN",pin,flush=True)
 
 
-if __name__=="__main__": prepare(sys.argv[1])
+if __name__=="__main__": prepare(sys.argv[1],sys.argv[2] if len(sys.argv)>2 else "linux/arm64")

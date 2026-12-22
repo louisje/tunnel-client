@@ -20,7 +20,9 @@ from release_artifact_acceptance import HELPER, HELPER_PIN, PUB, package_invento
 
 def payload(root, flavor, pins, pin, bundle):
     root, bundle=Path(root), Path(bundle)
-    _, _, _, policy=admit(root,flavor,pins,pin)
+    _, build, _, policy=admit(root,flavor,pins,pin)
+    from release_platform import recorded_mode
+    require(recorded_mode(build)=="native","native release acceptance required")
     verify_proof(bundle,flavor,decode(pins)["runtime"])
     names=("effective-config-proof.json","diagnostic.stdout","diagnostic.stderr","diagnostic-help.txt","artifact-record.json","signed-config.json","inventory.json","archive-manifest.json",
            "sbom-identity.json","integrated.json","expectation.json","receipt.json","receipt.sig")
@@ -78,3 +80,16 @@ def verify(root, flavor, pins, input_pin, bundle, chain_pin, receipt_key):
     verify_signature(ip.helper_snapshot(HELPER,HELPER_PIN),receipt_key,receipt,
                      read(bundle/"receipt.sig"),"receipt")
     return sha(chain)
+
+
+def payload_v4(root, flavor, pins, input_pin, bundle, transfer_pin):
+    """Construct the detached native-execution transaction without running binaries."""
+    from native_release_chain import payload
+    return payload(root, flavor, pins, input_pin, bundle, transfer_pin)
+
+
+def verify_v4(root, flavor, pins, input_pin, bundle, chain_pin, receipt_key, transfer_pin, source_root):
+    """Verify v4 with independently supplied pins and a trusted receipt key."""
+    from native_release_chain import verify as verify_native
+    return verify_native(root, flavor, pins, input_pin, bundle, chain_pin, receipt_key,
+                         transfer_pin, source_root)

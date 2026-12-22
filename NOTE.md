@@ -1094,19 +1094,89 @@ Prior cloudflared evidence recovery and the shared output handling version
 difference remain recorded in /tmp/tunnel-release-provision.RrYGAurr/evidence/.
 No builds or unrelated regressions were repeated. Production NO-GO.
 
-### Release Source Baseline Alignment — review
+### Release Source Baseline Alignment — local acceptance
 
-HEAD 3768a3da30447a4f66972ac93b304f0ed1f909ea lacks the working-tree
-effective-config implementation. The proposed 232-file atomic baseline
-includes L6 code, shared build and test prerequisites, and these documents.
-The index is empty. L7 operational authority files, generated Python
-bytecode and the root generated pnpm lock are excluded.
+Atomic commit e84eeb7168753eba9822fb1a8b1103f73107da38 contains
+the 232 approved files. Committed blob hashes match the approved manifest.
+A separate clean checkout produced all three Linux ARM64 disk builds.
+Actual effective-config diagnostics, archive and SPDX verification, release
+policy and sealed-view binding, local L6.3–L6.5 signed chains and targeted
+substitution rejection passed. Local fixture keys grant no production trust.
 
-The candidate source was overlaid on an isolated HEAD archive for static
-Linux ARM64 Go dependency listing. No Go build or test was run in this
-review. Windows offline listing is incomplete because mousetrap is absent
-from the module cache. Cross-platform acceptance remains open.
+runtime SHA-256: 8a6b8879427ea2edda12b75ed0479337b57b60a84ba068202e2d2856a2fe14d3
+runtime-cloudflared SHA-256: 12095581c131273fd675eeb9e0ea0c21bd26521b57d51054fdb7105c23e9f3c1
+full SHA-256: cb8e40ec300bb8f30beb21df296db484d6f210c03c5f511e23688462a8a327f4
 
-Review evidence: /tmp/tunnel-release-baseline-review.latest (path pointer).
-The prior artifact evidence remains at /tmp/tunnel-release-artifact.h5TlldsD/.
-No commit, push or service restart. Production NO-GO.
+Evidence: /tmp/tunnel-release-aligned.latest (path pointer).
+Initial checkout bytecode rejection and provisioning failures are retained.
+The runner was separated from the clean checkout. Capacity limits remain
+480 MiB sealed, 256 MiB workspace and 768 MiB scratch.
+Cross-platform native acceptance and independent production authority remain
+open. Documentation updates after acceptance are uncommitted.
+No push or production service restart. Production NO-GO.
+
+### Release Matrix — Linux AMD64 Cross-build Acceptance
+
+Runtime, Runtime-cloudflared and Full passed offline disk cross-builds on
+Linux ARM64. Target ELF architecture, Go metadata, dependency closures,
+Cloudflared, archive and SPDX identity were verified against local fixture
+pins. The UI and Cloudflared auxiliary build was shared where inputs match.
+Cross-build did not execute AMD64 binaries. Subsequent native acceptance
+on compactvision passed for all three flavors, including linked version,
+Effective Config and Cloudflared where applicable.
+
+The initial runtime admission failed before compilation and was corrected
+with a regression test. An archive verification fixture selected the seed
+SPDX name; selection was corrected without rebuilding. Failed logs remain.
+The build source is clean HEAD e84eeb7168753eba9822fb1a8b1103f73107da38.
+Updated build scripts were separately inventoried as an uncommitted runner.
+Evidence is at /tmp/tunnel-amd64-cross.latest (path pointer).
+Capacity limits are unchanged. No commit, push or service restart.
+Production NO-GO.
+
+### Linux AMD64 native acceptance
+
+Runtime, Runtime-cloudflared and Full passed native version and effective-config
+checks on compactvision, followed by local release-chain verification on
+ARM64. Cross-build evidence remains separate. The native results were returned to ARM64 and hash-checked.
+Evidence: /tmp/tunnel-native-transfer.CTwyzT6q
+The temporary chain verifier accepts the explicitly validated Linux build-host
+field. Original verifier and signed inputs remain unchanged. Failed chain
+attempts are retained. Local fixture authority does not establish production
+trust. Production NO-GO. No rebuild, commit, push or service restart.
+
+### Native Acceptance Integration
+
+The build-host field is now validated by the shared artifact verifier.
+Release Chain v4 verifies separately recorded native execution without
+changing the cross-build origin. The native collector requires matching
+Linux hardware and independent input and transfer pins. The v3 native-only
+gate remains unchanged. Existing ARM64 and AMD64 evidence was reverified
+without executing or rebuilding target binaries.
+
+Dedicated fixtures and affected regression tests passed. Evidence and logs:
+/tmp/tunnel-native-integration.SGQxuWFW
+Production trust remains unverified. Production NO-GO. No commit, push,
+package installation, worktree or service restart.
+
+### L6 Conditional Final Closure
+
+Linux ARM64 and AMD64 passed local acceptance for Runtime,
+Runtime-cloudflared and Full. Native Acceptance Integration and the final
+security review are complete. Full Python (279 tests), Go and Go Race
+(-p=1) passed on the current working tree. The first two Go attempts
+failed due to toolchain environment selection; the corrected Go 1.27.5
+run passed. All logs are retained at /tmp/tunnel-l6-closure.qNgkbZKS.
+
+Deferred follow-up work
+- DEFERRED: macOS ARM64 and AMD64 builds and native acceptance for all three
+  flavors. Establish a compatible native execution contract and use suitable
+  macOS runners when available.
+- DEFERRED: Windows ARM64 and AMD64 builds and native acceptance for all three
+  flavors. Establish the Windows execution contract and use suitable runners.
+- Independent production authority and release workflow gates remain open.
+
+Local development closure is conditional on these documented exclusions.
+The regression covers the current working tree, including unrelated L7 work;
+the proposed L6 commit has not been tested in isolation. No commit or push
+has been made. Production NO-GO.

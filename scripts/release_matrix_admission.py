@@ -14,9 +14,7 @@ import build_provenance as bp
 from final_build_provenance import decode, sha, source_binding
 from source_provenance import canonical, capture, unique_object
 
-PLATFORMS = ("linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64",
-             "windows/amd64", "windows/arm64")
-FLAVORS = ("full", "runtime", "runtime-cloudflared")
+from release_platform import PLATFORMS, FLAVORS, Target, disk_host, record_target
 WORKFLOW = ".github/workflows/release.yml"
 COMPANIONS = {"full": "pkg/cloudflared/manifest.json",
               "runtime-cloudflared": "pkg/cloudflared/runtime/manifest.json"}
@@ -137,6 +135,9 @@ class ReleaseAdmission:
                     manifestSHA256=p["companionManifestSHA256"],binarySHA256=p["companionSHA256"],
                     modulePath=manifest["module_path"],moduleVersion=manifest["module_version"],
                     moduleSum=manifest["module_sum"],goModSum=manifest["go_mod_sum"],build=build)
+                if record["platform"]!=p["platform"] or (build.get("versionOutput") is not None and
+                        manifest["version"] not in build["versionOutput"]):
+                    raise ValueError("companion target or version mismatch")
                 fields={"schemaVersion","sourceSHA256","goViewSHA256","effective","flags",
                         "package","module","closureSHA256","metadataSHA256","versionOutput","binarySHA256"}
                 if (set(build)!=fields or build["schemaVersion"]!=1
@@ -146,9 +147,9 @@ class ReleaseAdmission:
                     or build["module"]!=manifest["module_path"]+"@"+manifest["module_version"]
                     or build["flags"]!=["-p=1","-mod=readonly","-trimpath","-buildvcs=false"]
                     or build["effective"].get("GOVERSION")!=r["build"]["toolchain"]["version"]
-                    or any(build["effective"].get(k)!=v for k,v in dict(GOOS="linux",GOARCH="arm64",
+                    or any(build["effective"].get(k)!=v for k,v in dict(GOOS=Target(p["platform"]).goos,GOARCH=Target(p["platform"]).goarch,
                         CGO_ENABLED="0",GOFLAGS="",GOWORK="off",GOTOOLCHAIN="local",GOENV="",GOEXPERIMENT="").items())
-                    or manifest["version"] not in build["versionOutput"]
+                    or (build["versionOutput"] is not None and manifest["version"] not in build["versionOutput"])
                     or self.companion_closure is None or self.companion_metadata is None
                     or sha(self.companion_closure)!=build["closureSHA256"]
                     or sha(self.companion_metadata)!=build["metadataSHA256"]):
@@ -198,17 +199,24 @@ class ReleaseAdmission:
 
     def executable_target(self, authorization, generation):
         p = self.check(authorization, generation)
-        import platform
-        if p["flavor"] in COMPANIONS and decode(self.companion_record).get("schemaVersion") != 2:
-            raise ValueError("sealed companion build proof required")
+        from release_platform import recorded_mode
+        receipt=authorization.check(generation)
+        if p["flavor"] in COMPANIONS:
+            companion=decode(self.companion_record)
+            if companion.get("schemaVersion") != 2:
+                raise ValueError("sealed companion build proof required")
+            version=companion["build"].get("versionOutput")
+            mode=recorded_mode(receipt["build"])
+            if (mode=="native" and not isinstance(version,str)) or (mode=="cross" and version is not None):
+                raise ValueError("companion verification mode mismatch")
         if p["flavor"] == "full":
             tool=decode(self.ui_record)["toolchain"]
             if (set(tool)!={"node","pnpm","esbuildSHA256","sealedViewsSHA256"}
                     or not pin(tool["esbuildSHA256"]) or not pin(tool["sealedViewsSHA256"])):
                 raise ValueError("sealed UI build proof required")
-        if (p["platform"] != "linux/arm64" or platform.system() != "Linux"
-                or platform.machine().lower() not in ("aarch64", "arm64")):
-            raise ValueError("disk backend requires a native Linux ARM64 runner")
+        disk_host()  # The sandbox host is independent of the Go target.
+        if record_target(receipt["build"]) != Target(p["platform"]):
+            raise ValueError("release target mismatch")
         return p
 
 
@@ -221,7 +229,7 @@ def release_outputs(admission, authorization, generation, result):
         raise ValueError("release admission receipt mismatch")
     names = {"full": "tunnel-client", "runtime": "tunnel-client-runtime",
              "runtime-cloudflared": "tunnel-client-runtime-cloudflared"}
-    ext = ".exe" if p["platform"].startswith("windows/") else ""
+    ext = Target(p["platform"]).extension
     files = {names[p["flavor"]] + ext: result["binary"]}
     if p["flavor"] in COMPANIONS:
         files["cloudflared" + ext] = admission.companion
@@ -233,8 +241,23 @@ def release_outputs(admission, authorization, generation, result):
     if admission.ui_record is not None:
         files["adminui-provenance.json"] = admission.ui_record
     files["release-policy.json"] = admission.policy
+    from release_platform import recorded_mode
+    receipt=authorization.check(generation)
+    if sha(result["build"])!=receipt["buildSHA256"]:
+        raise ValueError("release output build mismatch")
+    mode=result.get("verification","native")
+    if mode!=("native" if recorded_mode(receipt["build"])=="native" else "cross-metadata-only"):
+        raise ValueError("release output host verification mismatch")
+    if mode not in ("native","cross-metadata-only") or (mode=="cross-metadata-only" and result.get("version") is not None):
+        raise ValueError("invalid output verification status")
+    if mode=="native" and not result.get("version"):
+        raise ValueError("native version verification required")
     files["release-evidence.json"] = canonical(dict(schemaVersion=1, policySHA256=admission.policy_pin,
         head=p["head"], platform=p["platform"], flavor=p["flavor"],
         files={name:sha(raw) for name,raw in files.items()},
         admissionSHA256=sha(result["receipt"]), buildSHA256=sha(result["build"])))
+    if mode=="cross-metadata-only":
+        evidence=decode(files["release-evidence.json"])
+        evidence.update(schemaVersion=2,verification=mode)
+        files["release-evidence.json"]=canonical(evidence)
     return files

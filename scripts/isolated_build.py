@@ -14,7 +14,10 @@ def command(source,toolchain,modules,work,flavor="runtime", record=None, head=No
     args=["/usr/bin/bwrap","--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts","--die-with-parent","--new-session","--cap-drop","ALL","--clearenv","--proc","/proc","--dev","/dev","--tmpfs","/tmp"]
     for host,target in zip(roots,("/src","/go","/modules","/work")):
         args += ["--bind" if target=="/work" else "--ro-bind",str(host),target]
-    env=build_environment("linux","arm64","/work/cache","/modules")
+    from release_platform import Target, record_target, disk_host
+    disk_host()
+    t=record_target(record) if record is not None else Target("linux/arm64")
+    env=build_environment(t.goos,t.goarch,"/work/cache","/modules")
     env.update({"HOME":"/work/home","TMPDIR":"/tmp","GOROOT":"/go"})
     if isinstance(scratch, int):
         import os, stat

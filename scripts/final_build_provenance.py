@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import build_provenance as bp
 import dependency_provenance as deps
+from release_platform import Target, disk_host, record_target, verification_mode
 from source_provenance import canonical, unique_object
 
 
@@ -39,13 +40,15 @@ def source_binding(source_raw, files, head):
     return source
 
 
-def sandbox_go(roots, cache, *args):
+def sandbox_go(roots, cache, *args, target="linux/arm64"):
     """Run the admitted Go tool with the build's offline filesystem policy."""
     from isolated_build import filtered_command
     from unified_executor import bounded_mounts
     src, go, modules = map(Path, roots)
     cache = Path(cache)
-    env = bp.build_environment("linux", "arm64", "/work/cache", "/modules")
+    disk_host()
+    t=Target(target)
+    env = bp.build_environment(t.goos, t.goarch, "/work/cache", "/modules")
     env.update(GOROOT="/go", HOME="/work", TMPDIR="/tmp", XDG_CONFIG_HOME="/work")
     cmd = ["/usr/bin/bwrap", "--unshare-user", "--unshare-pid", "--unshare-net",
            "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session",
@@ -60,17 +63,22 @@ def sandbox_go(roots, cache, *args):
         return subprocess.check_output(command, pass_fds=fds, text=True)
 
 
-def build_inputs(roots, source_raw, view_raw, head, flavor, cache):
+def build_inputs(roots, source_raw, view_raw, head, flavor, cache, *, target="linux/arm64"):
     src, go, modules = map(Path, roots)
     views = decode(view_raw)
     source = source_binding(source_raw, views["files"]["src"], head)
     if flavor not in bp.TARGETS:
         raise ValueError("build flavor")
+    t=Target(target)
+    host=disk_host()
     keys = ("GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOWORK",
-            "GOTOOLCHAIN", "GOENV", "GOEXPERIMENT", "GOARM64")
-    effective = json.loads(sandbox_go(roots, cache, "env", "-json", *keys))
-    expected = dict(GOOS="linux", GOARCH="arm64", CGO_ENABLED="0", GOFLAGS="",
+            "GOTOOLCHAIN", "GOENV", "GOEXPERIMENT", t.go_setting)
+    effective = json.loads(sandbox_go(roots, cache, "env", "-json", *keys, target=target))
+    expected = dict(GOOS=t.goos, GOARCH=t.goarch, CGO_ENABLED="0", GOFLAGS="",
                     GOWORK="off", GOTOOLCHAIN="local", GOENV="", GOEXPERIMENT="")
+    host_env=json.loads(sandbox_go(roots,cache,"env","-json","GOHOSTOS","GOHOSTARCH",target=target))
+    if host_env != dict(GOHOSTOS=host.goos,GOHOSTARCH=host.goarch):
+        raise ValueError("Go toolchain host mismatch")
     if any(effective.get(k) != v for k,v in expected.items()):
         raise ValueError("effective build environment mismatch")
     import re
@@ -79,6 +87,10 @@ def build_inputs(roots, source_raw, view_raw, head, flavor, cache):
     launcher_sha = sha((go / "bin/go").read_bytes())
     if launcher_sha != views["files"]["go"]["bin/go"]["sha256"]:
         raise ValueError("toolchain launcher pin")
+    if host != Target(target) or host.platform != "linux/arm64":
+        record_host=host.platform
+    else:
+        record_host=None
     locks = {name: sha((src/name).read_bytes()) for name in ("go.mod", "go.sum")}
     if any(locks[n] != views["files"]["src"][n]["sha256"] for n in locks):
         raise ValueError("source lock mismatch")
@@ -86,7 +98,9 @@ def build_inputs(roots, source_raw, view_raw, head, flavor, cache):
                   target=bp.TARGETS[flavor], toolchain=dict(version=effective["GOVERSION"],
                   launcherSHA256=launcher_sha), effective=effective, flags=list(bp.FLAGS),
                   locks=locks, environmentPolicy="offline-go-v1")
-    listing = sandbox_go(roots, cache, "list", *bp.FLAGS, "-deps", "-json", bp.TARGETS[flavor])
+    if record_host is not None:
+        record["toolchain"]["host"]=record_host
+    listing = sandbox_go(roots, cache, "list", *bp.FLAGS, "-deps", "-json", bp.TARGETS[flavor], target=target)
     # Translate only Go's path fields into the independently mounted views.
     def host_path(value):
         p = Path(value)
@@ -140,7 +154,7 @@ class FinalAuthorization:
     def validate(self, generation, store_metadata, roots, cache):
         receipt = self.check(generation, store_metadata)
         record, closure, source = build_inputs(roots, self.source, self.views, receipt["head"],
-                                               receipt["flavor"], cache)
+                                               receipt["flavor"], cache, target=record_target(receipt["build"]).platform)
         if (sha(canonical(record)) != receipt["buildSHA256"]
             or sha(canonical(closure)) != receipt["closureSHA256"]
             or source["head"] != receipt["head"]):
@@ -155,8 +169,18 @@ class FinalAuthorization:
             raise ValueError("output boundary")
         data = path.read_bytes()
         digest = sha(data)
-        metadata = sandbox_go(roots, path.parent, "version", "-m", "/work/" + path.name)
+        target=record_target(record)
+        host=record["toolchain"].get("host","linux/arm64")
+        if host!=disk_host().platform: raise ValueError("build host mismatch")
+        metadata = sandbox_go(roots, path.parent, "version", "-m", "/work/" + path.name, target=target.platform)
         bp.verify_binary_metadata(record, metadata)
+        from release_platform import verify_executable
+        verify_executable(data,target)
+        if verification_mode(target) == "cross":
+            # No target execution is possible here. Keep this distinct from native acceptance.
+            return dict(binary=data,binarySHA256=digest,metadata=metadata,version=None,
+                        verification="cross-metadata-only",build=canonical(record),
+                        receipt=self.receipt,source=self.source,views=self.views)
         # Execute only the exact hashed bytes in a fresh isolated namespace.
         fd = os.memfd_create("verified-build", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
         try:
@@ -182,10 +206,10 @@ class FinalAuthorization:
                     views=self.views)
 
 
-def authorize(generation, roots, source, views, head, flavor, cache, *, source_pin, views_pin):
+def authorize(generation, roots, source, views, head, flavor, cache, *, source_pin, views_pin, target="linux/arm64"):
     if sha(source) != source_pin or sha(views) != views_pin:
         raise ValueError("independent input pin mismatch")
-    record, closure, _ = build_inputs(roots, source, views, head, flavor, cache)
+    record, closure, _ = build_inputs(roots, source, views, head, flavor, cache, target=target)
     deps.verify_modules(closure["modules"], roots[2], require_zip=False)
     receipt = canonical(dict(schemaVersion=1, head=head, flavor=flavor,
         sourceSHA256=sha(source), viewsSHA256=sha(views), buildSHA256=sha(canonical(record)),

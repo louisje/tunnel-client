@@ -91,7 +91,9 @@ def ui_build(views, parent, budget, *, esbuild_sha):
         raise ValueError("UI budget or executable pin")
     views, parent = Path(views), Path(parent)
     source = views/"src"
-    loader = "/lib/ld-linux-aarch64.so.1"
+    from release_platform import disk_host
+    host=disk_host()
+    loader = "/lib/"+{"arm64":"ld-linux-aarch64.so.1","amd64":"ld-linux-x86-64.so.2"}[host.goarch]
     base_env = dict(PATH="/sealed/node/bin:/usr/bin:/bin", HOME="/work/home",
         TMPDIR="/work/tmp", CI="true", TZ="UTC", LC_ALL="C",
         COREPACK_ENABLE_NETWORK="0", ADMIN_UI_ASSETS_DIR="/work/assets")
@@ -133,7 +135,7 @@ def ui_build(views, parent, budget, *, esbuild_sha):
             "/work/project/adminui")
         # esbuild must execute from the sealed view. Workspace remains noexec.
         candidates = {p.resolve(strict=True) for p in (project/"adminui/node_modules/.pnpm").glob(
-            "*/node_modules/@esbuild/linux-arm64/bin/esbuild")}
+            "*/node_modules/@esbuild/linux-"+host.goarch+"/bin/esbuild")}
         if len(candidates) != 1:
             raise ValueError("esbuild executable set")
         executable = candidates.pop()
@@ -144,7 +146,7 @@ def ui_build(views, parent, budget, *, esbuild_sha):
             raise ValueError("sealed esbuild mismatch")
         dest = "/work/"+executable.relative_to(work).as_posix()
         addons={p.resolve(strict=True) for p in (project/"adminui/node_modules/.pnpm").glob(
-            "*/node_modules/@rollup/rollup-linux-arm64-gnu/rollup.linux-arm64-gnu.node")}
+            "*/node_modules/@rollup/rollup-linux-"+host.goarch+"-gnu/rollup.linux-"+host.goarch+"-gnu.node")}
         if len(addons)!=1: raise ValueError("rollup addon set")
         addon=addons.pop()
         sealed_addon=views/"tools/rollup.node"
@@ -166,7 +168,7 @@ def ui_build(views, parent, budget, *, esbuild_sha):
         ws.close()
 
 
-def cloud_build(views, parent, budget, manifest, *, source_sha, go_view_sha, closure_pin, zip_proof, scratch):
+def cloud_build(views, parent, budget, manifest, *, source_sha, go_view_sha, closure_pin, zip_proof, scratch, target="linux/arm64"):
     """Build from a pinned module cache with no proxy, then verify the exact bytes."""
     from dependency_provenance import hash1
     from isolated_build import filtered_command
@@ -183,7 +185,9 @@ def cloud_build(views, parent, budget, manifest, *, source_sha, go_view_sha, clo
     if not re.fullmatch(r"[a-zA-Z0-9./_-]+", manifest["package_path"]):
         raise ValueError("cloud package path")
     path, version = manifest["module_path"], manifest["module_version"]
-    if not manifest["package_path"].startswith(path+"/") or "linux/arm64" not in manifest["platforms"]:
+    from release_platform import Target, verification_mode
+    target=Target(target)
+    if not manifest["package_path"].startswith(path+"/") or target.platform not in manifest["platforms"]:
         raise ValueError("cloud target")
     escaped, ver = escape_module(path), escape_module(version)
     module = views/"modules"/(escaped+"@"+ver)
@@ -208,7 +212,7 @@ def cloud_build(views, parent, budget, manifest, *, source_sha, go_view_sha, clo
         work=ws.root
         for n in ("home","tmp"): (work/n).mkdir()
         env=dict(GOROOT="/sealed/go",GOMODCACHE="/sealed/modules",GOCACHE="/work/cache",
-            TMPDIR="/scratch",HOME="/work/home",GOOS="linux",GOARCH="arm64",CGO_ENABLED="0",
+            TMPDIR="/scratch",HOME="/work/home",GOOS=target.goos,GOARCH=target.goarch,CGO_ENABLED="0",
             GOFLAGS="",GOWORK="off",GOTOOLCHAIN="local",GOENV="off",GOEXPERIMENT="",
             GOPROXY="off",GOSUMDB="off")
         cwd="/sealed/modules/"+escaped+"@"+ver
@@ -216,7 +220,7 @@ def cloud_build(views, parent, budget, manifest, *, source_sha, go_view_sha, clo
             return sandbox(views,work,["/sealed/go/bin/go",*args],scratch=scratch,cwd=cwd,env=env)
         effective=json.loads(go("env","-json","GOVERSION","GOOS","GOARCH","CGO_ENABLED",
             "GOFLAGS","GOWORK","GOTOOLCHAIN","GOENV","GOEXPERIMENT"))
-        expected=dict(GOOS="linux",GOARCH="arm64",CGO_ENABLED="0",GOFLAGS="",GOWORK="off",
+        expected=dict(GOOS=target.goos,GOARCH=target.goarch,CGO_ENABLED="0",GOFLAGS="",GOWORK="off",
             GOTOOLCHAIN="local",GOENV="",GOEXPERIMENT="")
         if any(effective.get(k)!=v for k,v in expected.items()):
             raise ValueError("cloud effective environment")
@@ -275,25 +279,32 @@ def cloud_build(views, parent, budget, manifest, *, source_sha, go_view_sha, clo
         for mod in modules.values():
             if "\t"+mod["Path"]+"\t"+mod["Version"]+"\t"+mod["Sum"] not in metadata:
                 raise ValueError("cloud binary dependency metadata")
-        fd=os.memfd_create("verified-cloud",os.MFD_ALLOW_SEALING|os.MFD_CLOEXEC)
-        try:
-            with os.fdopen(os.dup(fd),"wb") as f: f.write(binary)
-            os.fchmod(fd,0o555);fcntl.fcntl(fd,fcntl.F_ADD_SEALS,15)
-            os.lseek(fd,0,os.SEEK_SET)
-            cmd=["/usr/bin/bwrap","--unshare-all","--die-with-parent","--cap-drop","ALL",
-                 "--clearenv","--perms","0555","--ro-bind-data",str(fd),"/app",
-                 "--remount-ro","/","/app","--version"]
-            with filtered_command(cmd) as (args,fds):
-                output=subprocess.check_output(args,pass_fds=(*fds,fd)).decode().strip()
-            if manifest["version"] not in output: raise ValueError("cloud version output")
-        finally:
-            os.close(fd)
+        from release_platform import verify_executable
+        verify_executable(binary,target)
+        settings={"GOOS":target.goos,"GOARCH":target.goarch,"CGO_ENABLED":"0"}
+        if any("\tbuild\t"+k+"="+v+"\n" not in metadata for k,v in settings.items()):
+            raise ValueError("cloud binary target metadata")
+        output=None
+        if verification_mode(target)=="native":
+            fd=os.memfd_create("verified-cloud",os.MFD_ALLOW_SEALING|os.MFD_CLOEXEC)
+            try:
+                with os.fdopen(os.dup(fd),"wb") as f: f.write(binary)
+                os.fchmod(fd,0o555);fcntl.fcntl(fd,fcntl.F_ADD_SEALS,15)
+                os.lseek(fd,0,os.SEEK_SET)
+                cmd=["/usr/bin/bwrap","--unshare-all","--die-with-parent","--cap-drop","ALL",
+                     "--clearenv","--perms","0555","--ro-bind-data",str(fd),"/app",
+                     "--remount-ro","/","/app","--version"]
+                with filtered_command(cmd) as (args,fds):
+                    output=subprocess.check_output(args,pass_fds=(*fds,fd)).decode().strip()
+                if manifest["version"] not in output: raise ValueError("cloud version output")
+            finally:
+                os.close(fd)
         build=dict(schemaVersion=1,sourceSHA256=source_sha,goViewSHA256=go_view_sha,
             effective=effective,flags=["-p=1","-mod=readonly","-trimpath","-buildvcs=false"],
             package=manifest["package_path"],module=path+"@"+version,
             closureSHA256=sha(closure),metadataSHA256=sha(metadata.encode()),
             versionOutput=output,binarySHA256=sha(binary))
-        record=canonical(dict(schemaVersion=2,platform="linux/arm64",
+        record=canonical(dict(schemaVersion=2,platform=target.platform,
             manifestSHA256=sha(manifest_raw),
             binarySHA256=sha(binary),modulePath=path,moduleVersion=version,
             moduleSum=manifest["module_sum"],goModSum=manifest["go_mod_sum"],build=build))
@@ -315,8 +326,10 @@ def build_auxiliary(source_root, source_raw, plan_raw, plan_pin, roots, receipts
     plan=decode(plan_raw)
     fields={"schemaVersion","sourceSHA256","head","platform","flavor","viewSHA256",
             "goViewSHA256","esbuildSHA256","cloudClosureSHA256","cloudZipProofSHA256"}
-    if set(plan)!=fields or plan["schemaVersion"]!=1 or plan["platform"]!="linux/arm64":
+    from release_platform import Target
+    if set(plan)!=fields or plan["schemaVersion"]!=1:
         raise ValueError("auxiliary plan schema")
+    target=Target(plan["platform"])
     flavor=plan["flavor"]
     if flavor not in ("full","runtime-cloudflared"): raise ValueError("auxiliary flavor")
     required={"src","go","modules"}
@@ -354,6 +367,6 @@ def build_auxiliary(source_root, source_raw, plan_raw, plan_pin, roots, receipts
         manifest=(views/"src"/COMPANIONS[flavor]).read_bytes()
         binary,record,closure,metadata=cloud_build(views,workspace_parent,workspace_budget,manifest,
             source_sha=plan["sourceSHA256"],go_view_sha=go_sha,
-            closure_pin=plan["cloudClosureSHA256"],zip_proof=zip_proof,scratch=scratch)
+            closure_pin=plan["cloudClosureSHA256"],zip_proof=zip_proof,scratch=scratch,target=target.platform)
         return dict(ui=ui_raw,companion=binary,companionRecord=record,
                     companionManifest=manifest,cloudClosure=closure,cloudMetadata=metadata)

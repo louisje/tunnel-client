@@ -971,11 +971,53 @@ policies remain open. Production NO-GO.
   authorized source-baseline update, then rebuild only affected artifacts
   and verify the signed release chain. Production NO-GO.
 
-### Release Source Baseline Alignment — review pending approval
+### Release Source Baseline Alignment — local acceptance
 
-A proposed atomic L6 source baseline contains 232 changed source files.
-The isolated candidate has no Linux ARM64 Go package-list errors.
-The clean HEAD omits the L6.3 diagnostic implementation. Commit approval
-is pending; rebuild and final acceptance follow only after authorization.
-L7 operational authority work remains outside the proposed commit.
-Production NO-GO.
+Atomic commit e84eeb7168753eba9822fb1a8b1103f73107da38 contains
+the 232 approved files. Committed blob hashes match the approved manifest.
+A separate clean checkout produced all three Linux ARM64 disk builds.
+Actual effective-config diagnostics, archive and SPDX verification, release
+policy and sealed-view binding, local L6.3–L6.5 signed chains and targeted
+substitution rejection passed. Local fixture keys grant no production trust.
+
+runtime SHA-256: 8a6b8879427ea2edda12b75ed0479337b57b60a84ba068202e2d2856a2fe14d3
+runtime-cloudflared SHA-256: 12095581c131273fd675eeb9e0ea0c21bd26521b57d51054fdb7105c23e9f3c1
+full SHA-256: cb8e40ec300bb8f30beb21df296db484d6f210c03c5f511e23688462a8a327f4
+
+Evidence: /tmp/tunnel-release-aligned.latest (path pointer).
+Initial checkout bytecode rejection and provisioning failures are retained.
+The runner was separated from the clean checkout. Capacity limits remain
+480 MiB sealed, 256 MiB workspace and 768 MiB scratch.
+Cross-platform native acceptance and independent production authority remain
+open. Documentation updates after acceptance are uncommitted.
+No push or production service restart. Production NO-GO.
+
+### Release Matrix — remaining acceptance
+
+Linux AMD64 native version and effective-config passed on compactvision
+for all three flavors. Local release-chain acceptance passed on ARM64. Cross-build and
+native evidence are recorded separately at /tmp/tunnel-native-transfer.CTwyzT6q.
+macOS and Windows builds and native acceptance are DEFERRED until suitable
+runners and platform-specific execution contracts are available. Both
+architectures and all three flavors remain open on each OS. Independent
+production authority remains required. Production NO-GO.
+
+### Native Acceptance Integration
+
+Shared build-host validation, native collection and Release Chain v4
+verification are integrated locally. Existing Linux artifacts were checked
+from their saved evidence. Local fixture authority does not establish
+production trust. Continue macOS and Windows build and native acceptance on
+matching runners, followed by release workflow integration. Production NO-GO.
+Evidence: /tmp/tunnel-native-integration.SGQxuWFW
+
+### Deferred platform acceptance
+
+- DEFERRED: macOS ARM64/AMD64, all three flavors, build and native acceptance.
+- DEFERRED: Windows ARM64/AMD64, all three flavors, build and native acceptance.
+- Establish platform-specific safe native execution and evidence collection
+  before marking any of these combinations passed.
+- Production authority and release workflow gates remain open.
+
+These items do not block L6 conditional local development closure.
+Evidence: /tmp/tunnel-l6-closure.qNgkbZKS

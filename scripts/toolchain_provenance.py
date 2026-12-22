@@ -7,11 +7,12 @@ from pathlib import Path
 from immutable_inputs import inventory
 from source_provenance import canonical,verify_manifest
 
-def elf_static(raw):
+def elf_static(raw, arch="arm64"):
     if len(raw)<64 or raw[:7]!=b"\x7fELF\x02\x01\x01":
         raise ValueError("ELF identification")
     typ,machine,version,entry,phoff,shoff,flags,ehsize,phsize,phnum,*_=struct.unpack_from("<HHIQQQIHHHHHH",raw,16)
-    if (typ,machine,version,ehsize,phsize)!=(2,183,1,64,56) or not phnum or phoff<64 or phoff+phnum*56>len(raw):
+    machine_id={"arm64":183,"amd64":62}.get(arch)
+    if machine_id is None or (typ,machine,version,ehsize,phsize)!=(2,machine_id,1,64,56) or not phnum or phoff<64 or phoff+phnum*56>len(raw):
         raise ValueError("ELF header")
     executable=False
     for i in range(phnum):
@@ -22,18 +23,20 @@ def elf_static(raw):
             if filesz>memsz:raise ValueError("ELF load bounds")
             if mode&1 and vaddr<=entry<vaddr+filesz:executable=True
     if not executable:raise ValueError("ELF entry not executable")
-    return {"architecture":"AArch64","interpreter":None,"needed":[]}
+    return {"architecture":{"arm64":"AArch64","amd64":"x86-64"}[arch],"interpreter":None,"needed":[]}
 
 def capture(root):
     root=Path(root)
     entries=inventory(root)
+    from release_platform import disk_host
+    host=disk_host()
     tools={}
-    required=["bin/go","bin/gofmt"]+["pkg/tool/linux_arm64/"+x for x in ("asm","cgo","compile","cover","fix","link","preprofile","vet")]
+    required=["bin/go","bin/gofmt"]+["pkg/tool/"+host.tool_directory+"/"+x for x in ("asm","cgo","compile","cover","fix","link","preprofile","vet")]
     for name in required:
         entry=entries.get(name,{})
         if not entry.get("mode",0)&0o100:raise ValueError("missing executable "+name)
         p=root/name
-        tools[name]=elf_static(p.read_bytes())
+        tools[name]=elf_static(p.read_bytes(),host.goarch)
     scripts={}
     for name,e in entries.items():
         if not e.get("mode",0)&0o100 or "size" not in e or name in tools:continue
@@ -46,10 +49,10 @@ def capture(root):
     if not re.fullmatch(r"go[0-9]+\.[0-9]+\.[0-9]+",version):raise ValueError("invalid version")
     with tempfile.TemporaryDirectory() as tmp:
         actual=subprocess.check_output([str(root/"bin/go"),"version"],cwd=tmp,env={"GOROOT":str(root),"GOENV":"off","GOTOOLCHAIN":"local","GOWORK":"off"},text=True).strip()
-    if actual!="go version "+version+" linux/arm64":raise ValueError("version mismatch")
+    if actual!="go version "+version+" "+host.platform:raise ValueError("version mismatch")
     if not any(n.startswith("src/runtime/") for n in entries):raise ValueError("missing runtime sources")
     if entries!=inventory(root):raise ValueError("toolchain changed during capture")
-    return {"schemaVersion":1,"scope":"native-go-distribution","target":"linux/arm64","files":entries,"tools":tools,"scripts":scripts,"version":version}
+    return {"schemaVersion":1,"scope":"native-go-distribution","target":host.platform,"files":entries,"tools":tools,"scripts":scripts,"version":version}
 
 def verify(raw,root):
     verify_manifest(raw,capture(root))

@@ -1389,16 +1389,96 @@ the final gate. The working-tree L6.3 files cannot be represented as part
 of that clean HEAD. Independently approved source and authority remain
 required. Production NO-GO.
 
-### Release Source Baseline Alignment — proposed boundary
+### Release Source Baseline Alignment — local acceptance
 
-The source baseline must include the actual effective-config CLI and its
-runtime authority implementation before a release build can satisfy the
-final artifact gate. The proposed atomic commit includes the L6 source,
-shared build and test prerequisites, and the three status documents.
-L7 operational authority changes remain outside this scope.
+Atomic commit e84eeb7168753eba9822fb1a8b1103f73107da38 contains
+the 232 approved files. Committed blob hashes match the approved manifest.
+A separate clean checkout produced all three Linux ARM64 disk builds.
+Actual effective-config diagnostics, archive and SPDX verification, release
+policy and sealed-view binding, local L6.3–L6.5 signed chains and targeted
+substitution rejection passed. Local fixture keys grant no production trust.
 
-The candidate was checked with an isolated Linux ARM64 Go dependency
-listing only. This does not establish build or acceptance success.
-Build the authorized clean commit in a separate checkout, then verify
-actual effective configuration and the artifact chain. Local fixture
-keys do not establish production trust. Production NO-GO.
+runtime SHA-256: 8a6b8879427ea2edda12b75ed0479337b57b60a84ba068202e2d2856a2fe14d3
+runtime-cloudflared SHA-256: 12095581c131273fd675eeb9e0ea0c21bd26521b57d51054fdb7105c23e9f3c1
+full SHA-256: cb8e40ec300bb8f30beb21df296db484d6f210c03c5f511e23688462a8a327f4
+
+Evidence: /tmp/tunnel-release-aligned.latest (path pointer).
+Initial checkout bytecode rejection and provisioning failures are retained.
+The runner was separated from the clean checkout. Capacity limits remain
+480 MiB sealed, 256 MiB workspace and 768 MiB scratch.
+Cross-platform native acceptance and independent production authority remain
+open. Documentation updates after acceptance are uncommitted.
+No push or production service restart. Production NO-GO.
+
+### Release matrix host and target contract
+
+The disk backend runs on Linux amd64 or arm64. The Go toolchain must match
+the host, while GOOS and GOARCH select one of the six release targets.
+Each flavor binds its own source, closure, auxiliary inputs and policy pins.
+UI tools execute on the host. Cloudflared is built for the target.
+
+Executable format and machine checks supplement Go metadata checks.
+Cross builds produce metadata-only candidate evidence, with no executed
+version output. The v3 native-only gate rejects cross candidates. Release
+Chain v4 accepts separately collected native execution evidence on a matching
+Linux host while retaining the original build mode.
+The existing ARM64 record format remains readable, with its historical
+host interpreted as Linux ARM64. Cross-platform native backends and
+independent production authority remain pending.
+
+### Linux AMD64 cross-build acceptance
+
+The Linux ARM64 host produced all three Linux AMD64 flavors through the
+bounded offline disk executor. ELF machine, Go metadata, dependency closure,
+Cloudflared, archive and SPDX checks passed with local fixture pins. The
+source was clean HEAD e84eeb7168753eba9822fb1a8b1103f73107da38;
+the updated runner is separately inventoried and remains uncommitted.
+
+Cross outputs have no executed version or effective-config proof. Native
+acceptance must be performed on a matching host. Local fixture signatures
+and pins do not establish production authority. Evidence is recorded at
+/tmp/tunnel-amd64-cross.latest. Production NO-GO.
+
+### Linux AMD64 native acceptance
+
+The three Linux AMD64 cross-built artifacts were transferred to compactvision
+and checked against the transfer manifest before native execution. Linked
+version and effective config were checked for each flavor, and Cloudflared
+version was checked for the companion flavors. The ARM64 host verified the
+returned evidence and the local L6.3–L6.5 fixture chain. Cross-build origin
+remains recorded as cross; native execution does not change that origin.
+
+The temporary chain verifier permits only the recorded Linux host values
+and retains the original signed build bytes. The adapter patch and failed
+attempts are retained with the evidence at /tmp/tunnel-native-transfer.CTwyzT6q. The local fixture keys and
+SSH transport do not establish independent production authority. Production
+remains NO-GO.
+
+### Native Acceptance Integration
+
+The shared verifier accepts legacy build records and explicit Linux build
+hosts. The native collector checks independently supplied transfer and input
+pins, admits the target, and runs only sealed binaries on a matching Linux
+host. Release Chain v4 binds the native attestation, version and diagnostic
+outputs to the original build, artifact, archive and SBOM records. Its
+verification path performs no target execution. Trusted receipt keys and
+independent chain pins remain caller responsibilities.
+
+The local fixture evidence does not establish production authority. Tests
+and evidence are recorded at /tmp/tunnel-native-integration.SGQxuWFW. Production remains NO-GO.
+
+### L6 conditional local closure
+
+Linux ARM64 and AMD64 acceptance covers the three flavors using local fixture
+authority. AMD64 build origin remains cross, with native execution evidence
+collected separately. The v3 gate requires native build origin; v4 binds
+separate native execution evidence and independently supplied pins and keys.
+The collector uses Linux sealed memfd execution on a matching Linux host.
+
+macOS and Windows build and native acceptance are deferred for both
+architectures. Their native execution contracts require platform-specific
+implementation and validation. No PASS is asserted for those targets.
+Production authority and release gates remain open. Full regression passed
+on the current working tree, which includes unrelated L7 changes. The
+proposed L6 commit has not been tested in isolation. Evidence: /tmp/tunnel-l6-closure.qNgkbZKS.
+Production NO-GO.

@@ -95,6 +95,10 @@ def package_relationships(packages, binary_name, companion):
 def assemble(directory, flavor, pinset_path, pin, source_root, signer, out):
     directory, source_root, out = map(Path,(directory,source_root,out))
     source,build,receipt,policy=admit(directory,flavor,read(pinset_path),pin)
+    from release_platform import recorded_mode, Target
+    target=Target(policy["platform"])
+    if recorded_mode(build)!="native":
+        raise ValueError("native release acceptance required")
     if ap.digest(read(HELPER))!=HELPER_PIN or ap.digest(read(SIGNER))!=SIGNER_PIN:
         raise ValueError("historical authority fixture pin mismatch")
     out.mkdir(parents=True,exist_ok=False)
@@ -103,7 +107,7 @@ def assemble(directory, flavor, pinset_path, pin, source_root, signer, out):
     get=lambda name: pinned_read(directory/name,pins[name])
     package={name.removeprefix("package/"):get(name) for name in pins if name.startswith("package/")}
     binary=get("runtime")
-    name=ap.BINARIES[flavor]
+    name=ap.BINARIES[flavor]+target.extension
     (stage/name).write_bytes(binary);(stage/name).chmod(0o755)
     for n in ("LICENSE","NOTICE"):
         raw=read(source_root/n)
@@ -120,11 +124,11 @@ def assemble(directory, flavor, pinset_path, pin, source_root, signer, out):
     run([signer,out/"source.json",out/"build.json",stage/name,nonce,out,flavor])
     artifact=read(out/"artifact-record.json")
     ar=ap.artifact_identity(artifact,ap.digest(artifact))
-    stem=name+"-v0.0.0-local-linux-arm64"
+    stem=ap.BINARIES[flavor]+"-v0.0.0-local-"+target.goos+"-"+target.goarch
     report=stage/(stem+"-licenses.txt")
     report_flavor="client" if flavor=="full" else flavor
     run([source_root/"scripts/build_artifact_license_report.sh","--flavor",report_flavor,
-         "--goos","linux","--goarch","arm64","--output",report],cwd=source_root)
+         "--goos",target.goos,"--goarch",target.goarch,"--output",report],cwd=source_root)
     seed=out/"seed.spdx.json"
     packages=package_inventory(receipt,package,source_root,source)
     seed.write_bytes(canonical(dict(spdxVersion="SPDX-2.3",dataLicense="CC0-1.0",

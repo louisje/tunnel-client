@@ -38,7 +38,7 @@ class ReleaseMatrixTests(unittest.TestCase):
                              "go":{"bin/go":dict(sha256=sha(b"go"), executable=True)}, "modules":{}},
                      directories={"src":[],"go":[],"modules":[]}, origins={"src":"s","go":"g","modules":"m"})
         build = dict(sourceSHA256=sha(source), flavor=flavor, target=bp.TARGETS[flavor],
-                     effective=dict(GOOS="linux",GOARCH="arm64"))
+                     toolchain=dict(version="go1.27.5"),effective=dict(GOOS="linux",GOARCH="arm64"))
         closure = dict(sourceSHA256=sha(source), flavor=flavor, buildSHA256=sha(canonical(build)))
         receipt = canonical(dict(schemaVersion=1, head=head, flavor=flavor, sourceSHA256=sha(source),
             viewsSHA256=sha(canonical(views)), buildSHA256=sha(canonical(build)),
@@ -110,12 +110,17 @@ class ReleaseMatrixTests(unittest.TestCase):
 
     def test_output_transaction(self):
         root,gen,auth,a=self.fixture("runtime-cloudflared")
-        result=dict(binary=b"verified",binarySHA256=sha(b"verified"),receipt=auth.receipt,build=b"build")
+        result=dict(binary=b"verified",binarySHA256=sha(b"verified"),receipt=auth.receipt,build=canonical(json.loads(auth.receipt)["build"]),version="fixture")
         files=release_outputs(a,auth,gen,result)
         self.assertEqual(files["cloudflared"],a.companion)
         self.assertEqual(files["tunnel-client-runtime-cloudflared"],b"verified")
         for changes in (dict(binary=b"replaced"),dict(receipt=b"other")):
             with self.assertRaises(ValueError): release_outputs(a,auth,gen,dict(result,**changes))
+
+    def test_executable_target_uses_build_receipt(self):
+        root,gen,auth,admission=self.fixture()
+        with patch("release_matrix_admission.disk_host"):
+            self.assertEqual(admission.executable_target(auth,gen)["platform"],"linux/arm64")
 
     def test_release_requires_disk(self):
         root,gen,auth,a=self.fixture()
