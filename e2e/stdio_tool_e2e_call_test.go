@@ -1175,6 +1175,11 @@ func runP12RealFxControlPlaneInitialize(t *testing.T, headers http.Header) {
 	for i, deadline := range []string{"2026-12-23T06:14:33.697589909Z", "2026-12-23T06:15:33.697589909Z"} {
 		name := fmt.Sprintf("p12-init-%d", i)
 		payload := json.RawMessage(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"_meta":{"terminal-toolkit/responseDeadline":{"deadline":"` + deadline + `","remainingMs":119496,"timeoutMs":119497}},"capabilities":{"experimental":{"openai/visibility":{"enabled":true}},"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}},"clientInfo":{"name":"openai-mcp","version":"1.0.0"},"protocolVersion":"2025-11-25"}}`)
+		// Reproduce the hosted Codex -> OpenAI MCP client transition.
+		if i == 0 {
+			payload = json.RawMessage(strings.Replace(string(payload), `"name":"openai-mcp"`, `"name":"openai-mcp (Codex)"`, 1))
+			payload = json.RawMessage(strings.Replace(string(payload), `"mimeTypes":["text/html;profile=mcp-app"]}`, `"mimeTypes":["text/html;profile=mcp-app"]},"openai/form":{}`, 1))
+		}
 		commands = append(commands, mocktunnelservice.CommandResponse{Command: withResponseTimeout(t, mocktunnelservice.NewCommand(name, payload, headers), "30s"), ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: name, Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
 			require.Equal(tb, http.StatusOK, r.ResponseCode)
 			var envelope struct {

@@ -127,3 +127,13 @@ func TestP12RepeatedInitializeWithoutSessionID(t *testing.T) {
 		})
 	}
 }
+
+func TestP12PhysicalInitializeNegotiation(t *testing.T) {
+	codex := []byte(`{"protocolVersion":"2025-11-25","clientInfo":{"name":"openai-mcp (Codex)","version":"1.0.0"},"capabilities":{"experimental":{"openai/visibility":{"enabled":true}},"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]},"openai/form":{}}},"_meta":{"terminal-toolkit/responseDeadline":{"deadline":"first"}}}`)
+	openai := []byte(`{"protocolVersion":"2025-11-25","clientInfo":{"name":"openai-mcp","version":"1.0.0"},"capabilities":{"experimental":{"openai/visibility":{"enabled":true}},"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}},"_meta":{"terminal-toolkit/responseDeadline":{"deadline":"second"}}}`)
+	require.True(t, samePhysicalInitialize(codex, openai))
+	require.True(t, samePhysicalInitialize(openai, codex))
+	require.False(t, samePhysicalInitialize(codex, []byte(`{"protocolVersion":"2024-11-05","clientInfo":{},"capabilities":{}}`)))
+	require.False(t, samePhysicalInitialize(codex, []byte(`{"protocolVersion":"2025-11-25","clientInfo":null,"capabilities":{}}`)))
+	require.False(t, samePhysicalInitialize(codex, []byte(`{"protocolVersion":"2025-11-25","clientInfo":{},"capabilities":{},"_meta":{"other":true}}`)))
+}

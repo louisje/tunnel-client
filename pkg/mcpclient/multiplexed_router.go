@@ -281,7 +281,7 @@ func (r *multiplexedRouter) beginReserved(ctx context.Context, req *jsonrpc.Requ
 	}
 	if r.requireInit {
 		if req.Method == "initialize" {
-			if r.initState == 3 && r.initOwner == muxOwner(ctx) && sameInitializeIdentity(r.initParams, req.Params) {
+			if r.initState == 3 && r.initOwner == muxOwner(ctx) && samePhysicalInitialize(r.initParams, req.Params) {
 				p := &multiplexedPending{method: req.Method, cachedInitialize: true, original: req.ID, result: make(chan *jsonrpc.Response, 1)}
 				resp := &jsonrpc.Response{ID: req.ID, Result: r.initResult}
 

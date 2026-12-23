@@ -79,3 +79,46 @@ func initializeIdentityObject(raw []byte) (map[string]json.RawMessage, bool) {
 	}
 	return m, true
 }
+
+// samePhysicalInitialize compares the parameters that bind the physical
+// protocol session. ClientInfo and capabilities describe the logical caller;
+// the STDIO child remains initialized with its original negotiation.
+func samePhysicalInitialize(a, b []byte) bool {
+	if sameInitializeIdentity(a, b) {
+		return true
+	}
+	const limit = 64 * 1024
+	if len(a) > limit || len(b) > limit {
+		return false
+	}
+	physicalParams := func(raw []byte) ([]byte, bool) {
+		obj, ok := initializeIdentityObject(raw)
+		if !ok {
+			return nil, false
+		}
+		// Only accept well-formed client descriptions when excluding them.
+		for _, key := range []string{"clientInfo", "capabilities"} {
+			value, exists := obj[key]
+			if !exists {
+				return nil, false
+			}
+			if _, ok := initializeIdentityObject(value); !ok {
+				return nil, false
+			}
+			delete(obj, key)
+		}
+		version, ok := obj["protocolVersion"]
+		var v string
+		if !ok || json.Unmarshal(version, &v) != nil || v == "" {
+			return nil, false
+		}
+		encoded, err := json.Marshal(obj)
+		return encoded, err == nil
+	}
+	x, ok := physicalParams(a)
+	if !ok {
+		return false
+	}
+	y, ok := physicalParams(b)
+	return ok && sameInitializeIdentity(x, y)
+}
