@@ -25,10 +25,15 @@ type profileListEntry struct {
 // Keep policy compilation in the CLI composition layer: shared configuration
 // packages are dependencies of the Harpoon runtime and must not import it.
 func validateProfileConfig(path string, data []byte) error {
-	return runtimeconfig.ValidateFullProfileBytesWithTemplateValidator(path, data, func(policy *runtimeconfig.HarpoonTargetTemplate) error {
+	err := runtimeconfig.ValidateFullProfileBytesWithTemplateValidator(path, data, func(policy *runtimeconfig.HarpoonTargetTemplate) error {
 		_, err := runtimeharpoon.CompileTargetTemplate(policy)
 		return err
 	})
+	// YAML decoder errors can quote input values and unknown keys.
+	if err != nil && strings.Contains(err.Error(), ": yaml:") {
+		return fmt.Errorf("invalid profile: check YAML fields, config_version (1 or 2) and secret references")
+	}
+	return err
 }
 
 func newProfilesCommand(lookupEnv func(string) (string, bool), stdout io.Writer, stderr io.Writer) *cobra.Command {
@@ -87,7 +92,7 @@ func newProfilesListCommand(lookupEnv func(string) (string, bool), profileDir *s
 
 func newProfilesAddCommand(lookupEnv func(string) (string, bool), profileDir *string) *cobra.Command {
 	var fromFile string
-	var force bool
+	var force, dryRun bool
 	var sample string
 	var tunnelID string
 	var mcpServerURL string
@@ -110,25 +115,18 @@ func newProfilesAddCommand(lookupEnv func(string) (string, bool), profileDir *st
 			if err := validateProfileConfig(path, data); err != nil {
 				return err
 			}
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return fmt.Errorf("create profile directory %s: %w", dir, err)
+			if err := writeProfileFile(path, dir, data, force, dryRun); err != nil {
+				return err
 			}
-			root, err := os.OpenRoot(dir)
-			if err != nil {
-				return fmt.Errorf("open profile directory %s: %w", dir, err)
-			}
-			defer func() { _ = root.Close() }()
-			if err := localfiles.WriteFile(root, name+".yaml", data, force); err != nil {
-				if os.IsExist(err) {
-					return fmt.Errorf("profile %q already exists; pass --force to replace it", name)
-				}
-				return fmt.Errorf("write profile %s: %w", path, err)
+			if dryRun {
+				return reportProfilePlan(cmd.OutOrStdout(), name, data)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Added profile %s at %s\n", name, path)
 			return err
 		},
 	}
 	cmd.Flags().StringVar(&fromFile, "from-file", "", "Copy profile YAML from this path")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate profile and destination without writing")
 	cmd.Flags().BoolVar(&force, "force", false, "Replace an existing profile")
 	cmd.Flags().StringVar(&sample, "sample", "", "Generate a named sample profile")
 	cmd.Flags().StringVar(&tunnelID, "tunnel-id", "", "Tunnel ID for generated sample profiles")
@@ -262,7 +260,7 @@ func newProfilesEditCommand(lookupEnv func(string) (string, bool), profileDir *s
 			if err := validateProfileConfig(path, edited); err != nil {
 				return fmt.Errorf("profile did not validate; not saving %s: %w", path, err)
 			}
-			if err := localfiles.ReplaceFile(root, name+".yaml", edited); err != nil {
+			if err := saveProfile(root, name+".yaml", edited, true, false); err != nil {
 				return fmt.Errorf("save profile %s: %w", path, err)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Saved profile %s at %s\n", name, path)

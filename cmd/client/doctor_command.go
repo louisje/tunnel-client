@@ -296,14 +296,33 @@ func doctorConfigSourceSummary(source config.ConfigSource) string {
 	}
 }
 
+// Keep generated follow-up commands on the same profile, including custom
+// directories. Quote path arguments for copy/paste into a POSIX shell.
+func nextPathArg(path string) string {
+	if strings.IndexFunc(path, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-", r))
+	}) == -1 {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
+func nextProfileArgs(name, dir string) string {
+	args := "--profile " + name
+	if dir != "" {
+		args += " --profile-dir " + nextPathArg(dir)
+	}
+	return args
+}
+
 func doctorNextCommand(source config.ConfigSource) string {
 	switch {
 	case source.ProfileFile && source.ProfilePath != "":
-		return fmt.Sprintf("tunnel-client run --profile-file %s", source.ProfilePath)
+		return "tunnel-client run --profile-file " + nextPathArg(source.ProfilePath)
 	case source.ProfileName != "":
-		return fmt.Sprintf("tunnel-client run --profile %s", source.ProfileName)
+		return "tunnel-client run " + nextProfileArgs(source.ProfileName, source.ProfileDir)
 	case source.Path != "":
-		return fmt.Sprintf("tunnel-client run --config %s", source.Path)
+		return "tunnel-client run --config " + nextPathArg(source.Path)
 	default:
 		return "tunnel-client run"
 	}

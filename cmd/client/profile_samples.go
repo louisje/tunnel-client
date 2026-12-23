@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"text/template"
@@ -287,31 +285,4 @@ func validateSecretRef(raw string) error {
 		return nil
 	}
 	return fmt.Errorf("use env:VARNAME or file:/path/to/key")
-}
-
-func writeProfileFile(path string, dir string, data []byte, force bool) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create profile directory %s: %w", dir, err)
-	}
-	flag := os.O_WRONLY | os.O_CREATE
-	if force {
-		flag |= os.O_TRUNC
-	} else {
-		flag |= os.O_EXCL
-	}
-	file, err := os.OpenFile(path, flag, 0o600)
-	if err != nil {
-		if os.IsExist(err) {
-			return fmt.Errorf("profile %q already exists; pass --force to replace it", strings.TrimSuffix(filepath.Base(path), ".yaml"))
-		}
-		return fmt.Errorf("write profile %s: %w", path, err)
-	}
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("write profile %s: %w", path, err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close profile %s: %w", path, err)
-	}
-	return nil
 }

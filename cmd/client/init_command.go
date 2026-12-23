@@ -15,7 +15,7 @@ func newInitCommand(lookupEnv func(string) (string, bool), stdout io.Writer, std
 		profileName         string
 		sampleName          string
 		profileDir          string
-		force               bool
+		force, dryRun       bool
 		tunnelID            string
 		controlPlaneBaseURL string
 		controlPlaneURLPath string
@@ -66,21 +66,25 @@ func newInitCommand(lookupEnv func(string) (string, bool), stdout io.Writer, std
 			}
 			if strings.TrimSpace(mcpCommand) != "" {
 				if _, err := preflightStdioCommand(mcpCommand); err != nil {
-					return fmt.Errorf("mcp-command preflight failed: %w", err)
+					return fmt.Errorf("mcp-command preflight failed: %w. Check the executable on PATH or use its absolute path, then retry init --dry-run", err)
 				}
 			}
-			if err := writeProfileFile(path, dir, data, force); err != nil {
+			if err := writeProfileFile(path, dir, data, force, dryRun); err != nil {
 				return err
+			}
+			if dryRun {
+				return reportProfilePlan(cmd.OutOrStdout(), name, data)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created profile %s at %s\n", name, path)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Sample: %s\n", sample)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Next:\n")
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  tunnel-client doctor --profile %s\n", name)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  tunnel-client run --profile %s\n", name)
+			selector := nextProfileArgs(name, dir)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  tunnel-client doctor %s\n", selector)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  tunnel-client run %s\n", selector)
 			for _, line := range canonicalWebPropertyLines("Canonical setup URLs:") {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), line)
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connector runtime note:\n  %s\n", connectorSettingsRuntimeNote(fmt.Sprintf("tunnel-client run --profile %s", name)))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connector runtime note:\n  %s\n", connectorSettingsRuntimeNote("tunnel-client run "+selector))
 			return nil
 		},
 	}
@@ -89,6 +93,7 @@ func newInitCommand(lookupEnv func(string) (string, bool), stdout io.Writer, std
 	cmd.Flags().StringVar(&profileName, "profile", "sample_mcp_with_dcr", "Profile name to create")
 	cmd.Flags().StringVar(&sampleName, "sample", "", "Built-in sample to materialize (auto-selects sample_mcp_stdio_local for --mcp-command, otherwise sample_mcp_with_dcr)")
 	cmd.Flags().StringVar(&profileDir, "profile-dir", "", "Profile directory override")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate profile and destination without writing")
 	cmd.Flags().BoolVar(&force, "force", false, "Replace an existing profile")
 	cmd.Flags().StringVar(&tunnelID, "tunnel-id", "", "Tunnel ID to write into the generated profile")
 	cmd.Flags().StringVar(&controlPlaneBaseURL, "control-plane-base-url", "https://api.openai.com", "Control-plane base URL to write into the generated profile")

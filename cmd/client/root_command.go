@@ -37,6 +37,7 @@ func newRootCommandWithCodexTimeouts(lookupEnv func(string) (string, bool), stdo
 	rootCmd.SetVersionTemplate("{{.Version}}\n")
 
 	rootCmd.AddCommand(newInitCommand(lookupEnv, stdout, stderr))
+	rootCmd.AddCommand(newDiagnoseCommand())
 	rootCmd.AddCommand(newDoctorCommand(lookupEnv, stdout, stderr))
 	rootCmd.AddCommand(newHealthCommand(stdout, stderr))
 	rootCmd.AddCommand(newRunCommand(lookupEnv))

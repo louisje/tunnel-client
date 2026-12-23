@@ -4,6 +4,20 @@
 
 ## Planned
 
+### P13 Productization（進行中）
+
+P13.0 已完成兩專案缺口分析。既有 Preview 建置、來源驗證及隔離升降版驗收沿用，Production 維持 NO-GO。逐階段範圍與驗收條件見 [P13.0 缺口分析](docs/p13-productization-gap-analysis.md)。
+
+- [x] P13.1 安裝入口與平台依賴預檢（2026-12-23 Linux arm64 隔離驗收通過）；乾淨安裝、錯誤產物／平台拒絕、重跑不覆寫；其他平台、正式安裝及遠端 CI 仍待驗收。
+- [x] P13.2 設定對接、有效值來源及相容遷移（2026-12-23 合成設定隔離驗收通過）；真實使用者設定遷移、跨程序同步寫入及跨平台仍待驗收。
+- [x] P13.3 服務管理責任及隔離啟停／恢復（2026-12-23 Linux arm64 專項通過）；正式服務管理器、跨平台及完整產品環境仍待驗收。
+- [x] P13.4 離線診斷及關聯摘要（2026-12-23 Linux arm64 合成專項通過）；真實端到端關聯、自動 request/execution 對應及跨平台待驗收。
+- [x] P13.5 隔離版本切換與失敗復原演練（2026-12-23 Linux arm64 專項通過）；正式服務切換、L7 授權回退、執行中作業遷移及跨平台仍待驗收。
+- [x] P13.6 首次使用與修復（2026-12-23 Linux arm64 隔離驗收通過）；[快速入門與修復](docs/p13-first-use.md)，真實 GUI/Hosted Control Plane/正式 tunnel 與跨平台仍待驗收。
+- [x] P13.7 Linux arm64 隔離整合功能及當前 Tunnel 固定來源獨立建置 PASS_LOCAL（2026-12-23）。[本機驗收及交付門檻](docs/p13-local-acceptance.md)：舊跨階段雜湊原因仍未查明；新 P13 候選、正式產品、跨平台、CI、回退等門檻待驗收，Production NO-GO。
+- [x] P13 本機封裝準備及鎖檔演練（22:25）：Toolkit WIP 本機封裝／鎖檔安裝通過；Tunnel 既有建置輸入及版本校驗通過。正式候選仍待核准乾淨來源、版本與配套產物、正式封裝驗收。
+
+
 - [ ] P12.6: operational acceptance passed in isolation. Real service activation and rollback remain separate release decisions. Production NO-GO.
 
 
@@ -12,7 +26,7 @@
 
 ### MVP Release Readiness（已啟動）
 
-- [ ] P9 提交前審查完成，等待兩專案 Atomic Commit 授權。乾淨提交後重新建置與驗證鎖定產物來源。
+- [x] P9 提交及乾淨候選產物建置已由 P12.4 完成；後續發行仍需獨立授權。
 - [ ] 🔴 取得限定 Preview 的明確風險決策，或等待 Sandbox / Zod 與通知相依修復。2 High、2 Moderate 尚未解除。
 - [ ] 確認 GitHub preview-release 環境保護、既有標籤與草稿流程。Toolkit 0.7.1-preview.4、Tunnel Client 0.0.24-preview.2 為候選版本。
 - [ ] 另行授權推送、建立標籤及發行。跨平台原生與正式環境門檻仍待驗收，Production NO-GO。

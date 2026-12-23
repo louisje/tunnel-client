@@ -317,7 +317,7 @@ func removeStaleUnixSocket(socketPath string) error {
 	conn, err := net.DialTimeout("unix", socketPath, 100*time.Millisecond)
 	if err == nil {
 		_ = conn.Close()
-		return fmt.Errorf("health unix socket path %s is already accepting connections", socketPath)
+		return fmt.Errorf("health unix socket path %s is already accepting connections; check health with the owning launcher or select another socket", socketPath)
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, syscall.ENOENT) {
 		return fmt.Errorf("probe health unix socket %s: %w", socketPath, err)

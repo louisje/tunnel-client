@@ -83,6 +83,7 @@ func TestHealthCommandReturnsExitCode2WhenNotReady(t *testing.T) {
 	require.Contains(t, stdout, "Healthz: PASS")
 	require.Contains(t, stdout, "Readyz: FAIL")
 	require.Contains(t, stdout, "oauth discovery pending")
+	require.Contains(t, stdout, "Do not start a second instance")
 	require.Contains(t, stdout, "Result: FAIL")
 }
 
@@ -330,4 +331,18 @@ func healthTestServerWithMetrics(
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+}
+
+func TestHealthRecoveryOwnership(t *testing.T) {
+	report := healthReport{}
+	require.Contains(t, healthRecovery(report), "confirming the previous process exited")
+	report.Process = &healthProcessReport{}
+	require.Contains(t, healthRecovery(report), "Do not stop another listener")
+	report.Locator.Error = "synthetic"
+	require.Contains(t, healthRecovery(report), "URL file")
+	report.Locator.Error = ""
+	report.Process.Running = true
+	report.Healthz.OK = true
+	report.Readyz.OK = true
+	require.Contains(t, healthRecovery(report), "poll status")
 }

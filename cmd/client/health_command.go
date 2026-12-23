@@ -66,6 +66,8 @@ func newHealthCommand(stdout io.Writer, stderr io.Writer) *cobra.Command {
 Probe a live tunnel-client daemon using either its admin base URL, a health URL file,
 or a loopback port. Optional PID cross-checks let scripts verify that the expected
 process is still running while the health endpoints are being probed.
+A live PID does not prove endpoint ownership. Stop a foreground run through
+its launcher. Use runtimes status/stop only for an alias you manage.
 `),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			report, err := inspectHealth(
@@ -273,6 +275,10 @@ func printHealthReport(w io.Writer, report healthReport) {
 	if report.Process != nil {
 		_, _ = fmt.Fprintf(w, "Process: %s\n", processSummary(*report.Process))
 	}
+	_, _ = fmt.Fprintln(w, "Ownership: probe only. Endpoint and PID checks do not establish ownership.")
+	if report.Result != "ok" {
+		_, _ = fmt.Fprintln(w, "Next:", healthRecovery(report))
+	}
 	_, _ = fmt.Fprintf(w, "Result: %s\n", strings.ToUpper(report.Result))
 }
 
@@ -437,4 +443,20 @@ func printMetricProbe(w io.Writer, label string, probe healthMetricProbe) {
 		parts = append(parts, probe.Error)
 	}
 	_, _ = fmt.Fprintf(w, "%s: %s\n", label, strings.Join(parts, " | "))
+}
+
+// Give guidance without inferring ownership from endpoint reachability.
+func healthRecovery(report healthReport) string {
+	switch {
+	case report.Locator.Error != "":
+		return "Check the health URL file or port selected by the launcher."
+	case report.Process != nil && (!report.Process.Running || report.Process.Error != ""):
+		return "Verify the expected process with its launcher. Do not stop another listener."
+	case !report.Healthz.OK:
+		return "Check the launcher and health address. Restart manually only after confirming the previous process exited."
+	case !report.Readyz.OK:
+		return "The process is live but not ready. Check readiness details and logs before retrying health. Do not start a second instance."
+	default:
+		return "Check control-plane poll status and logs before retrying health."
+	}
 }

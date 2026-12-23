@@ -99,6 +99,10 @@ func newRunCommand(lookupEnv func(string) (string, bool)) *cobra.Command {
 	runCmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run the tunnel client poller",
+		Long: "Run the tunnel client poller in the foreground. The launcher owns this process. " +
+			"Use health to check readiness and Ctrl+C in the owning terminal to stop. " +
+			"For a managed alias use runtimes status and runtimes stop instead. " +
+			"After a failure, verify the original process exited before restarting manually.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTunnel(cmd, lookupEnv, embeddedStub)
 		},

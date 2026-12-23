@@ -341,7 +341,14 @@ func TestProfilesEditHandlesEditorFileReplacement(t *testing.T) {
 			require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 			entries, err := os.ReadDir(profileDir)
 			require.NoError(t, err)
-			require.Len(t, entries, 1, "edited and staging files must be removed")
+			if escape {
+				require.Len(t, entries, 1)
+			} else {
+				require.Len(t, entries, 2, "only profile and backup may remain")
+				backup, err := os.ReadFile(profilePath + ".bak")
+				require.NoError(t, err)
+				require.Equal(t, original, backup)
+			}
 			contents, err = os.ReadFile(source)
 			require.NoError(t, err)
 			require.Equal(t, replacement, contents)
