@@ -4,7 +4,7 @@
 
 ## In Progress
 
-- P12.3 Preview Final Integration: hosted foreground short request completed during the 90s request; background query/cancellation and foreground 10s tests passed. Trace metadata cannot establish distinct conversation ownership. Existing initialization and local routing acceptance retained. Tunnel preview.2 build passed as an uncommitted fixture; isolated staging passed for both projects using prior clean artifacts. New staging scripts leave active services unchanged. Clean preview.2 build awaits an authorized commit. Evidence [SHA256SUMS](docs/evidence/p12-3/SHA256SUMS). Production NO-GO.
+- P12.4 clean Preview build and isolated acceptance passed. Toolkit source 0631ca025842216dc4449a57ae179b0a5b7d2d29 (0.7.1-preview.4), Tunnel source beed5fdeb896c97df180ee9edb9b7299816edd1d (0.0.24-preview.2). Build, provenance and checksum verification passed. Isolated version switching and rollback passed; Toolkit stdio initialize and tools/list passed for preview.3 and preview.4. The legacy Toolkit preview.3 baseline has historical checksum evidence only. Tunnel runtime smoke covers version reporting. Evidence [SHA256SUMS](docs/evidence/p12-4/SHA256SUMS). No activation or publication. Production NO-GO.
 
 - MVP P9 Preview 提交前審查：已修正乾淨 Git 封存來源隔離、產物原子輸出、版本與鎖定檔綁定、精確產物清單及發行權限隔離。P8 的 61 筆證據與 18 檔已核對。
 - 等待兩專案 Atomic Commit 授權。提交後須從乾淨提交重建並驗收；Preview 草稿需受保護環境及同提交標籤。🔴 2 High、2 Moderate 風險尚未接受，Production NO-GO。

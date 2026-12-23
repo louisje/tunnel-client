@@ -1,0 +1,10 @@
+{
+  "binary_sha256": "23e111cc0b928566d1d97682dca1f015f015a3b75463b6c61e6a7a87a8fc3d30",
+  "go_mod_sha256": "30a678d94bf04fd1d517577e4ee54defa767a521a7d7d87ddc1e2a75b5970b19",
+  "go_sum_sha256": "078f5f0598a0e7d40aa28f6d5184eba4a576fc43f9c9b3b995651688d70b3635",
+  "go_version": "go version go1.27.5 linux/arm64",
+  "source_commit": "beed5fdeb896c97df180ee9edb9b7299816edd1d",
+  "source_state": "clean-commit",
+  "source_tree": "ac662ffbd50fca10ca7163b3a6b717767a9070c1",
+  "version": "0.0.24-preview.2"
+}

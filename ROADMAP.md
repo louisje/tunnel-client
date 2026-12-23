@@ -4,7 +4,7 @@
 
 ## Planned
 
-- [ ] P12 Preview: after authorization, build clean artifacts for Toolkit 0.7.1-preview.4 and Tunnel 0.0.24-preview.2. Verify independent hosted identity if required and review release gates before publishing. Production NO-GO.
+- [ ] P12 Preview release gates: review clean candidate evidence, independent hosted identity limitations and remaining operational risks before publishing. Production NO-GO.
 
 
 ### MVP Release Readiness（已啟動）

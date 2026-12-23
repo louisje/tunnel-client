@@ -1,0 +1,20 @@
+{
+  "build_exit": 0,
+  "accept_exit": 0,
+  "mcp_smoke_exit": 0,
+  "toolkit_source": "0631ca025842216dc4449a57ae179b0a5b7d2d29",
+  "tunnel_source": "beed5fdeb896c97df180ee9edb9b7299816edd1d",
+  "toolkit_transition": [
+    "0.7.1-preview.3",
+    "0.7.1-preview.4",
+    "0.7.1-preview.3"
+  ],
+  "tunnel_transition": [
+    "0.0.24-preview.1",
+    "0.0.24-preview.2",
+    "0.0.24-preview.1"
+  ],
+  "toolkit_baseline": "Legacy archive verified against historical SHA256SUMS; no clean-commit provenance record.",
+  "scope": "Isolated directories and symlink selection; Toolkit stdio initialize and tools/list passed on both versions. Tunnel version checks only. No production activation.",
+  "production": "NO-GO"
+}

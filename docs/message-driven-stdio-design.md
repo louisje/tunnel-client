@@ -1619,3 +1619,7 @@ Background execution completed with exit 0; foreground 10-second requests
 returned normally. See [sanitized evidence](evidence/p12-3/SHA256SUMS).
 The isolated staging procedure is documented in
 [Preview readiness](preview-release-readiness.md). Production remains NO-GO.
+
+## P12.4 clean artifact acceptance
+
+Clean Preview build and provenance checks passed for Tunnel beed5fdeb896c97df180ee9edb9b7299816edd1d and Toolkit 0631ca025842216dc4449a57ae179b0a5b7d2d29. Isolated version selection and rollback passed; no hosted service was restarted. The Tunnel check covered executable version reporting. See [evidence](evidence/p12-4/SHA256SUMS). Production NO-GO.

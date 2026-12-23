@@ -1,0 +1,73 @@
+npm warn deprecated uuid@8.3.2: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+
+> @louisje/terminal-toolkit@0.7.0 prepare
+> npm run build
+
+
+> @louisje/terminal-toolkit@0.7.0 build
+> tsc --emitDeclarationOnly && node scripts/build.mjs
+
+
+  dist/index.js      3.1mb ⚠️
+  dist/index.js.map  5.5mb
+
+⚡ Done in 365ms
+
+added 317 packages in 8s
+
+> @louisje/terminal-toolkit@0.7.0 build
+> tsc --emitDeclarationOnly && node scripts/build.mjs
+
+
+  dist/index.js      3.1mb ⚠️
+  dist/index.js.map  5.5mb
+
+⚡ Done in 465ms
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 1.080s
+
+OK
+TAP version 13
+# Subtest: preview is manual, draft is opt-in and never publishes npm latest
+ok 1 - preview is manual, draft is opt-in and never publishes npm latest
+  ---
+  duration_ms: 19.039031
+  type: 'test'
+  ...
+# Subtest: stable publishing excludes preview and checks source version
+ok 2 - stable publishing excludes preview and checks source version
+  ---
+  duration_ms: 3.876334
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 130.147722
+
+> @louisje/terminal-toolkit@0.7.0 prepare
+> npm run build
+
+
+> @louisje/terminal-toolkit@0.7.0 build
+> tsc --emitDeclarationOnly && node scripts/build.mjs
+
+
+  dist/index.js      3.1mb ⚠️
+  dist/index.js.map  5.5mb
+
+⚡ Done in 339ms
+f89e8b0737b26c6e9d88d0a7ed66c77e5b5fffd3e8ca4214e3a0fa96f77e0a14  /tmp/p12-4-0631ca0-beed5fd/.preview.omFachyI/output/terminal-toolkit-0.7.1-preview.4-linux-locked.tar.gz
+seal PASS
+verify PASS
+npm warn deprecated uuid@8.3.2: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+
+added 217 packages in 3s
+all modules verified
+verify PASS

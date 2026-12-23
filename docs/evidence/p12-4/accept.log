@@ -1,0 +1,23 @@
+portable-artifacts/terminal-toolkit-0.7.1-preview.3-linux-locked.tar.gz: OK
+npm warn deprecated uuid@8.3.2: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+
+added 217 packages in 3s
+verify PASS
+verify PASS
+npm warn deprecated uuid@8.3.2: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+
+added 217 packages in 3s
+Staged 0.7.1-preview.4 at /tmp/p12-4-0631ca0-beed5fd/accept/toolkit-new
+verify PASS
+verify PASS
+Staged 0.0.24-preview.1 at /tmp/p12-4-0631ca0-beed5fd/accept/tunnel-old
+verify PASS
+verify PASS
+Staged 0.0.24-preview.2 at /tmp/p12-4-0631ca0-beed5fd/accept/tunnel-new
+Toolkit=terminal-toolkit v0.7.1-preview.3
+Tunnel=0.0.24-preview.1+385478240bc88732b77ef3b2279471da573a1c1b (git sha: 385478240bc88732b77ef3b2279471da573a1c1b)
+Toolkit=terminal-toolkit v0.7.1-preview.4
+Tunnel=0.0.24-preview.2+beed5fdeb896c97df180ee9edb9b7299816edd1d (git sha: beed5fdeb896c97df180ee9edb9b7299816edd1d)
+Toolkit=terminal-toolkit v0.7.1-preview.3
+Tunnel=0.0.24-preview.1+385478240bc88732b77ef3b2279471da573a1c1b (git sha: 385478240bc88732b77ef3b2279471da573a1c1b)
+Isolated version switch and rollback PASS

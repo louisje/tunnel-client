@@ -1,0 +1,10 @@
+{
+  "archive": "terminal-toolkit-0.7.1-preview.4-linux-locked.tar.gz",
+  "archive_lock_sha256": "dfd3310177766b6ac7ac75bfecafa40b9d57a701eebdda642598c0ce7a3c027c",
+  "archive_sha256": "f89e8b0737b26c6e9d88d0a7ed66c77e5b5fffd3e8ca4214e3a0fa96f77e0a14",
+  "source_commit": "0631ca025842216dc4449a57ae179b0a5b7d2d29",
+  "source_lock_sha256": "fc8439f7ed9b195598a764c89227711faa997d2ef8d24cfb6c8d7c930fd1ed18",
+  "source_state": "clean-commit",
+  "source_tree": "e0d9fb56319ce2fb6d7c8b45bab9c39c3729666b",
+  "version": "0.7.1-preview.4"
+}
