@@ -1157,3 +1157,25 @@ func TestHarnessStdioRealFxActiveShutdown(t *testing.T) {
 	require.EqualValues(t, 1, d.Completed)
 	require.Empty(t, h.ControlPlane.ReceivedResponses(mocktunnelservice.ResponseMatchMatched))
 }
+
+func TestP12RealFxControlPlaneInitialize(t *testing.T) {
+	commands := []mocktunnelservice.CommandResponse{}
+	for i, deadline := range []string{"2026-12-23T06:14:33.697589909Z", "2026-12-23T06:15:33.697589909Z"} {
+		name := fmt.Sprintf("p12-init-%d", i)
+		payload := json.RawMessage(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"_meta":{"terminal-toolkit/responseDeadline":{"deadline":"` + deadline + `","remainingMs":119496,"timeoutMs":119497}},"capabilities":{"experimental":{"openai/visibility":{"enabled":true}},"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}},"clientInfo":{"name":"openai-mcp","version":"1.0.0"},"protocolVersion":"2025-11-25"}}`)
+		commands = append(commands, mocktunnelservice.CommandResponse{Command: withResponseTimeout(t, mocktunnelservice.NewCommand(name, payload, http.Header{"Mcp-Session-Id": []string{"p12-owner"}}), "30s"), ExpectedResponses: []mocktunnelservice.ExpectedResponse{{RequestID: name, Assert: func(tb testing.TB, r mocktunnelservice.ReceivedResponse) {
+			require.Equal(tb, http.StatusOK, r.ResponseCode)
+			var envelope struct {
+				ID     json.RawMessage `json:"id"`
+				Result json.RawMessage `json:"result"`
+				Error  json.RawMessage `json:"error"`
+			}
+			require.NoError(tb, json.Unmarshal(r.JSONResponse, &envelope))
+			require.Equal(tb, "0", string(envelope.ID))
+			require.NotEmpty(tb, envelope.Result)
+			require.Empty(tb, envelope.Error)
+		}}}})
+	}
+	commands = append(commands, stdioGuardToolCommand(t, "p12-tool", false, http.StatusOK))
+	runStdioInitializationGuardScenario(t, true, true, commands, "initialize\nnotifications/initialized\ntools/call\n", "multiplexed")
+}

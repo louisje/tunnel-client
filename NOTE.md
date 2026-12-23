@@ -4,6 +4,9 @@
 
 ## In Progress
 
+- P12.1 Integrated Acceptance: real Control Plane initialize ID 0 / 2025-11-25 / changing deadline reproduced RED then GREEN; same-owner mock Control Plane/Fx/STDIO E2E PASS. Full Go and Race completed with exit 0 (execution 243fa1a0-80e9-4d7d-9d8d-ba864025c7a3). Local uncommitted candidate 0.0.24-preview.2 built for Linux ARM64. Evidence /tmp/tunnel-p12.1-candidate.rLNAKB9n and /tmp/p12.1.aWZzl2. Hosted retry and owner availability unverified; Production NO-GO.
+
+
 - MVP P9 Preview 提交前審查：已修正乾淨 Git 封存來源隔離、產物原子輸出、版本與鎖定檔綁定、精確產物清單及發行權限隔離。P8 的 61 筆證據與 18 檔已核對。
 - 等待兩專案 Atomic Commit 授權。提交後須從乾淨提交重建並驗收；Preview 草稿需受保護環境及同提交標籤。🔴 2 High、2 Moderate 風險尚未接受，Production NO-GO。
 - P9 證據位於 /tmp/mvp9.YiKmZdmc；未提交、推送、發行或重啟服務。

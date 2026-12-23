@@ -184,6 +184,9 @@ func classifyTransportErrorKind(statusCode int, err error) transportErrorKind {
 	if nonProtocolResponse, ok := errors.AsType[*mcpclient.NonProtocolResponseError](err); ok {
 		return transportErrorKindFromNonProtocolResponse(nonProtocolResponse.Kind())
 	}
+	if errors.Is(err, mcpclient.ErrMultiplexedInitializeConflict) {
+		return transportErrorKind("initialize_conflict")
+	}
 	if statusCode >= http.StatusBadRequest && statusCode <= 599 {
 		return transportErrorKindHTTPStatus
 	}

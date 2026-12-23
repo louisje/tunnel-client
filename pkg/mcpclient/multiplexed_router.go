@@ -1,7 +1,6 @@
 package mcpclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -282,7 +281,7 @@ func (r *multiplexedRouter) beginReserved(ctx context.Context, req *jsonrpc.Requ
 	}
 	if r.requireInit {
 		if req.Method == "initialize" {
-			if r.initState == 3 && r.initOwner != "" && r.initOwner == muxOwner(ctx) && bytes.Equal(r.initParams, req.Params) {
+			if r.initState == 3 && r.initOwner != "" && r.initOwner == muxOwner(ctx) && sameInitializeIdentity(r.initParams, req.Params) {
 				p := &multiplexedPending{method: req.Method, cachedInitialize: true, original: req.ID, result: make(chan *jsonrpc.Response, 1)}
 				resp := &jsonrpc.Response{ID: req.ID, Result: r.initResult}
 
@@ -293,7 +292,7 @@ func (r *multiplexedRouter) beginReserved(ctx context.Context, req *jsonrpc.Requ
 			}
 			if r.initState != 0 {
 				r.mu.Unlock()
-				return zero, nil, errors.New("initialize already started")
+				return zero, nil, ErrMultiplexedInitializeConflict
 			}
 			owner := muxOwner(ctx)
 			lease, ok := r.budget.tryReserve(int64(len(owner)) + int64(len(req.Params)))

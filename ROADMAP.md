@@ -4,6 +4,9 @@
 
 ## Planned
 
+- [ ] P12.1: local Go/Race and mock Fx/STDIO acceptance passed; candidate built. Validate isolated hosted retry and owner availability before enabling multiplexed production profile.
+
+
 ### MVP Release Readiness（已啟動）
 
 - [ ] P9 提交前審查完成，等待兩專案 Atomic Commit 授權。乾淨提交後重新建置與驗證鎖定產物來源。
