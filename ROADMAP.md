@@ -21,6 +21,28 @@
 - [ ] 確認 GitHub preview-release 環境保護、既有標籤與草稿流程。Toolkit 0.7.1-preview.4、Tunnel Client 0.0.24-preview.2 為候選版本。
 - [ ] 另行授權推送、建立標籤及發行。跨平台原生與正式環境門檻仍待驗收，Production NO-GO。
 
+### 非阻塞式 MCP 產品化（已啟動）
+
+產品化總覽（2026-12-24；兩案共同維護，以下以驗收範圍區分，不以單一百分比估算）：
+
+| 階段 | 內容 | 狀態 |
+| --- | --- | --- |
+| M0–M5 / L1–L5 | 基礎行為、生命週期、相容性及本機資源邊界驗收 | PASS_LOCAL；部分舊版協商與 SDK/部署資源門檻保留 |
+| L6 / L7 | 來源及產物可靠性、各平台建置證據、隔離回復 | 本機分階段驗收；個別離線建置及跨平台、正式回退仍待 |
+| M6 / P12 | 本機通知、Preview 及跨對話驗收 | P12 跨對話使用者確認 PASS；P12.5 遠端 CI、Hosted 通知及服務驗收待辦 |
+| P13.0–P13.7 | 缺口盤點、安裝、設定遷移、服務生命週期、診斷、升降版、首次使用、產品驗收 | PASS_LOCAL；P13 本機結案並回主線 |
+| 主線產品品質 | Skills 分頁、既有診斷、CLI 相容性 | 本機專項 PASS；完整回歸及真實跨平台介面仍待 |
+| MVP Release Readiness | 正式候選來源、鎖檔/封裝、SBOM、簽署、CI 與真實產品驗收 | OPEN；正式上線尚未核准，Production NO-GO |
+
+下一步順序：本機完整回歸與使用文件 → 固定候選及產物證據 → 支援平台原生安裝/遷移、CI 與實際產品環境驗收 → 風險審查與獨立發行核准。已通過的 P12/P13 不重複；保留序列化預設、現行權限、隔離及安全邊界。
+
+- [x] 沿用 P12 Preview 跨對話驗收及 P13 本機產品化證據；2026-12-23 使用者確認 P12 測試通過。
+- [x] 2026-12-24 03:17：配套 Toolkit 六種 diagnose 狀態、輸出及遮蔽專項 14/14、build、diff check PASS；本次未修改 Tunnel 程式碼。
+- [x] 2026-12-24 03:20：Tunnel 自身離線診斷與 CLI 狀態專項 PASS；合成 doctor、health、request 資料驗證錯誤分類、就緒狀態、修復提示及摘要遮蔽；diagnose、health、doctor 相關 Go 測試 exit 0。無可重現缺陷，未修改程式碼。
+- [x] 2026-12-24 03:22：`go test ./cmd/client -count=1` 本機 CLI package exit 0（loopback stub 與合成 fixture，CLI／doctor／health／profile／diagnose）；未發現需修正缺陷、未連外部服務。
+- [ ] 全套回歸、跨平台及真實服務端到端診斷仍待驗；保持現行權限、隔離與資源限制，不把本機選定測項或合成 fixture 當正式環境驗收。
+- [ ] 正式候選、跨平台、Hosted Control Plane 與真實服務驗收仍依 Release Readiness 門檻。Production NO-GO。
+
 ### Message-driven multiplexed STDIO（已啟動）
 
 - [ ] M0–M5: baseline, persistent reader/router, lifecycle isolation, local notifications, opt-in integration and real acceptance. See [design and acceptance gates](docs/message-driven-stdio-design.md). M0/M1/M3/M4 locally accepted; M2 conditionally accepted; M5.1 scoped and general lifecycle logging Linux ARM64 local acceptance complete; see NOTE.md. Retain serialized default.

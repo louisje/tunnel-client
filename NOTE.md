@@ -4,6 +4,14 @@
 
 ## In Progress
 
+- 2026-12-24 03:22（台北）：非阻塞式 MCP 第一輪本機 CLI／相容性回歸結案 PASS_LOCAL。`go test ./cmd/client -count=1` exit 0，本機 loopback stub 與合成 fixture 驗證 CLI、doctor、health、profile、diagnose。無需修正缺陷，未修改功能或連外部服務。master/origin/master `ee847be` 不變；保留既有未追蹤檔。本輪新文件未提交推送，完整套件、跨平台、真實服務與正式交付待驗；Production NO-GO。
+
+- 2026-12-24 03:20（台北）：Tunnel 離線 diagnose／CLI 狀態專項 PASS。合成 doctor、health、request 資料核對錯誤分類、健康/就緒、修復提示、關聯摘要；白名單輸出未洩漏合成私密字串、endpoint body、原始 request ID；錯誤輸入及邊界測試通過。diagnose、health、doctor 相關 Go 測試 exit 0。無可重現顯示或文案缺陷，未改程式碼、未觸及外部服務；跨平台、完整回歸、真實服務端到端診斷仍待。Production NO-GO。
+
+- 2026-12-24 03:17（台北）：配套 Toolkit diagnose 六種狀態及敏感欄位遮蔽專項，14 項測試、build、diff check PASS，無新增程式修改；不視為 Tunnel 自身或正式服務驗收。Tunnel 本機狀態呈現／相容性待核對。Production NO-GO。
+
+- 2026-12-24 03:14（台北）：Louis 指定主線接續非阻塞式 MCP 產品化；Toolkit Skills 分頁已推送 `3f08d153`，Tunnel master 與遠端為 `ee847be3f5845a76f416c821414db09acd9069c2`，既有未追蹤檔保留。沿用 P12/P13 已驗證據，先以本機無害合成資料檢查現有狀態、診斷、錯誤呈現及相容性，不變更遠端執行能力、權限或資源契約。正式環境待驗；Production NO-GO。
+
 - **2026-12-24 01:40（台北）：P13 本機開發結案，PASS_LOCAL。** P13.0–P13.7 Linux arm64 隔離功能、固定來源獨立建置及本機封裝演練完成；12/23 已審查、原子提交並推送 Toolkit `e68719a`（main）、Tunnel `a4ea7ad`（master），遠端 SHA 核對一致。完整證據及限制見 [驗收與交付門檻](docs/p13-local-acceptance.md)。正式候選版本、外部平台／CI、實際產品環境驗收已轉入 ROADMAP 的 Release Readiness；不阻塞無關主線功能開發。未發行、未操作正式服務，Production NO-GO。
 - 2026-12-23 22:25 本機封裝準備：Toolkit WIP npm 封裝／離線安裝／CLI 版本通過；鎖檔演練 215 筆實際依賴吻合、10 筆其他平台選用依賴。一般離線 npm 安裝 213 筆不同依賴組合中 25 筆超出來源鎖檔，正式封裝必須沿用鎖檔流程。Tunnel 既有 A/B 產物與 3,084 筆建置輸入核對通過；兩案拒絕未提交來源與不完整產物；Tunnel 正式 ZIP／離線安裝仍 DEFERRED。未修改原始碼、提交、推送、觸發 CI 或操作正式服務。 證據 `/tmp/p13-pack.O1PSIPdN/`，74 項 SHA-256 通過。
 - P13.7 後續比對：歷史雜湊差異無法追溯（P13.6 缺完整輸入/metadata）；不把文件或路徑差異當已證根因。兩案 install.sh 檔尾空白修整、35 檔空白檢查及 bash -n 通過，其餘 33 檔雜湊不變。Tunnel 當前來源以 Go 1.27.5/GCC11.4.0/Linux arm64、獨立空白 cache、既有離線依賴，兩次建置 exit=0、產物 36,080,183 bytes、hash/Build ID/metadata/cmp 一致，SHA-256 `336fe5e8d602d6e508872df0ccc445b8153a0427790d856a678c95c4fd813806`。本次獨立驗收證據 `/tmp/tunnel-repro.4VeuLmU5/`，manifest SHA-256 `50cafe38d3c6a693c39fa70041472a3be4b21f7608e8eca6b985d9790b7f8cd1`；歷史比對 `/tmp/p137-compare.EanY1xDu/`、manifest SHA-256 `c4ac2a7d1f2caf4f2e885dd75b54a799e0271146dcbbbdff167f5d96424c5407`，均核對。保留測試產物、歷史限制及後續正式門檻，未提交、推送、發行或操作正式服務。
