@@ -1,12 +1,12 @@
 # P13 本機產品化驗收與交付門檻
 
-更新：2026-12-23（台北）。適用 Terminal Toolkit 與 Tunnel Client。
+更新：2026-12-24（台北）。適用 Terminal Toolkit 與 Tunnel Client。
 
 ## 狀態
 
 **Linux arm64 隔離產品功能驗收 PASS_LOCAL。Production NO-GO。**
 
-P13 工作樹尚未提交／推送、封裝新候選或發行；P12 Preview 候選維持 Toolkit 0.7.1-preview.4、Tunnel 0.0.24-preview.2。兩份 Tunnel 獨立測試執行檔不是新發行候選。
+2026-12-23 已完成審查及 Git 推送，Terminal Toolkit `main` = `e68719a7a71fb037d2e3acb1b239e48b3ffae256`、Tunnel Client `master` = `a4ea7ad003395e0688e8f34102636fd490b48ee6`，遠端 SHA 均核對。2026-12-24 本機產品化階段正式結案，剩餘正式候選／外部驗收移至 ROADMAP 的 MVP Release Readiness；不阻塞無關主線功能。未建立新正式候選或發行；P12 Preview 候選維持 Toolkit 0.7.1-preview.4、Tunnel 0.0.24-preview.2。兩份 Tunnel 獨立測試執行檔不是新發行候選。
 
 ## 分階段驗收
 
@@ -47,7 +47,7 @@ P13.7 兩次獨立 Tunnel 測試建置使用同一正式來源目錄、各自空
 
 ## 後續交付門檻
 
-- 核對最終變更、保存證據與原始提交，經使用者指示提交／推送後另建完整來源可驗證候選；不可把工作樹測試二進位誤認為發行候選。
+- 最終變更審查、原始提交及 Git 推送已完成，保存既有證據；另行核准候選版本及完整來源可驗證候選、固定配套產物與正式封裝。不可把工作樹測試二進位誤認為發行候選。
 - 補齊跨平台、CI 及受支援的正式服務管理器驗收；queued、skipped、deferred 均不算 PASS。
 - 依正式授權流程與完整產品環境完成 Hosted Control Plane、真實服務、受保護回退、作業遷移等驗收。未完成前不擅自變更正式安裝、配置或服務。
 - 歷史 Tunnel 雜湊差異及 Toolkit 舊版來源證據缺口保留；當前兩次一致的建置不抹除舊證據限制。

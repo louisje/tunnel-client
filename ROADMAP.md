@@ -4,27 +4,17 @@
 
 ## Planned
 
-### P13 Productization（進行中）
+### P13 Productization（本機開發結案，PASS_LOCAL）
 
-P13.0 已完成兩專案缺口分析。既有 Preview 建置、來源驗證及隔離升降版驗收沿用，Production 維持 NO-GO。逐階段範圍與驗收條件見 [P13.0 缺口分析](docs/p13-productization-gap-analysis.md)。
+- [x] P13.0–P13.7 Linux arm64 本機產品化開發及隔離驗收、封裝／鎖檔演練完成。2026-12-23 已審查、提交並推送 Terminal Toolkit `e68719a`（main）、Tunnel Client `a4ea7ad`（master），遠端 SHA 核對一致。完整結果、證據及限制見 [P13 本機驗收與交付門檻](docs/p13-local-acceptance.md)；原始缺口分析見 [P13.0](docs/p13-productization-gap-analysis.md)。
+- **2026-12-24：本機階段結案，回歸既有主線功能開發。** 正式發行、外部平台和完整服務驗收併入下列 Release Readiness，不阻塞與其無關的主線開發；不將待驗收視為 PASS。Production NO-GO。
 
-- [x] P13.1 安裝入口與平台依賴預檢（2026-12-23 Linux arm64 隔離驗收通過）；乾淨安裝、錯誤產物／平台拒絕、重跑不覆寫；其他平台、正式安裝及遠端 CI 仍待驗收。
-- [x] P13.2 設定對接、有效值來源及相容遷移（2026-12-23 合成設定隔離驗收通過）；真實使用者設定遷移、跨程序同步寫入及跨平台仍待驗收。
-- [x] P13.3 服務管理責任及隔離啟停／恢復（2026-12-23 Linux arm64 專項通過）；正式服務管理器、跨平台及完整產品環境仍待驗收。
-- [x] P13.4 離線診斷及關聯摘要（2026-12-23 Linux arm64 合成專項通過）；真實端到端關聯、自動 request/execution 對應及跨平台待驗收。
-- [x] P13.5 隔離版本切換與失敗復原演練（2026-12-23 Linux arm64 專項通過）；正式服務切換、L7 授權回退、執行中作業遷移及跨平台仍待驗收。
-- [x] P13.6 首次使用與修復（2026-12-23 Linux arm64 隔離驗收通過）；[快速入門與修復](docs/p13-first-use.md)，真實 GUI/Hosted Control Plane/正式 tunnel 與跨平台仍待驗收。
-- [x] P13.7 Linux arm64 隔離整合功能及當前 Tunnel 固定來源獨立建置 PASS_LOCAL（2026-12-23）。[本機驗收及交付門檻](docs/p13-local-acceptance.md)：舊跨階段雜湊原因仍未查明；新 P13 候選、正式產品、跨平台、CI、回退等門檻待驗收，Production NO-GO。
-- [x] P13 本機封裝準備及鎖檔演練（22:25）：Toolkit WIP 本機封裝／鎖檔安裝通過；Tunnel 既有建置輸入及版本校驗通過。正式候選仍待核准乾淨來源、版本與配套產物、正式封裝驗收。
+### MVP Release Readiness（已啟動；承接 P12／P13 外部交付門檻）
 
-
-- [ ] P12.6: operational acceptance passed in isolation. Real service activation and rollback remain separate release decisions. Production NO-GO.
-
-
-- [ ] P12.5: remote CI acceptance DEFERRED. Finish queued Toolkit macOS jobs and obtain a Tunnel Build binaries result when CI capacity is available. Review remaining release risks before publication; Production NO-GO.
-
-
-### MVP Release Readiness（已啟動）
+- [ ] 正式 P13 候選：核准版本、固定乾淨來源、配套產物及 SPDX SBOM、鎖檔封裝、完整來源與產物校驗；正式 ZIP／離線安裝、簽署待驗收。舊歷史雜湊差異與 Toolkit 舊版來源證據缺口保留。
+- [ ] P12.5 遠端 CI：補齊未完成的 Toolkit macOS 與 Tunnel Build binaries 驗收，核對支援平台（含 macOS／Windows 原生）、實際安裝及設定遷移。queued／skipped／deferred 不算 PASS。
+- [ ] P12.6／P13 實際產品環境：正式服務管理器、跨程序設定及診斷、GUI、Hosted Control Plane、真實 tunnel、升降版／受保護回退／執行中作業遷移依各自驗收及授權門檻另案進行。
+- [ ] 真實發行與部署仍須獨立核准；本機結案不等於正式候選、發行或 Production GO。
 
 - [x] P9 提交及乾淨候選產物建置已由 P12.4 完成；後續發行仍需獨立授權。
 - [ ] 🔴 取得限定 Preview 的明確風險決策，或等待 Sandbox / Zod 與通知相依修復。2 High、2 Moderate 尚未解除。
