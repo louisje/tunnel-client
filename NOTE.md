@@ -4,12 +4,7 @@
 
 ## In Progress
 
-- P12.1 follow-up: separate logical clientInfo/capabilities from physical STDIO initialization identity. Hosted Codex/OpenAI parameter transition covered by scoped Go Race and Fx/STDIO regression. Owner, protocol version and other metadata checks retained. Cached result reflects the original physical handshake. Hosted acceptance pending; Production NO-GO.
-
-- P12.1 follow-up: hosted logs showed initialize_conflict on repeated initialize without a logged session ID. Accept equivalent repeated initialization when both owners are absent in the same physical generation; retain owner and parameter comparisons. Scoped regression passed. Production NO-GO.
-
-- P12.1 Integrated Acceptance: real Control Plane initialize ID 0 / 2025-11-25 / changing deadline reproduced RED then GREEN; same-owner mock Control Plane/Fx/STDIO E2E PASS. Full Go and Race completed with exit 0 (execution 243fa1a0-80e9-4d7d-9d8d-ba864025c7a3). Local uncommitted candidate 0.0.24-preview.2 built for Linux ARM64. Evidence /tmp/tunnel-p12.1-candidate.rLNAKB9n and /tmp/p12.1.aWZzl2. Hosted retry and owner availability unverified; Production NO-GO.
-
+- P12.3 Preview Final Integration: hosted foreground short request completed during the 90s request; background query/cancellation and foreground 10s tests passed. Trace metadata cannot establish distinct conversation ownership. Existing initialization and local routing acceptance retained. Tunnel preview.2 build passed as an uncommitted fixture; isolated staging passed for both projects using prior clean artifacts. New staging scripts leave active services unchanged. Clean preview.2 build awaits an authorized commit. Evidence [SHA256SUMS](docs/evidence/p12-3/SHA256SUMS). Production NO-GO.
 
 - MVP P9 Preview 提交前審查：已修正乾淨 Git 封存來源隔離、產物原子輸出、版本與鎖定檔綁定、精確產物清單及發行權限隔離。P8 的 61 筆證據與 18 檔已核對。
 - 等待兩專案 Atomic Commit 授權。提交後須從乾淨提交重建並驗收；Preview 草稿需受保護環境及同提交標籤。🔴 2 High、2 Moderate 風險尚未接受，Production NO-GO。

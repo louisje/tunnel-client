@@ -4,14 +4,14 @@
 
 ## Planned
 
-- [ ] P12.1: local Go/Race and mock Fx/STDIO acceptance passed. Follow-up handles repeated initialize without session ID and differing logical client descriptions; verify hosted behavior before enabling multiplexed production profile.
+- [ ] P12 Preview: after authorization, build clean artifacts for Toolkit 0.7.1-preview.4 and Tunnel 0.0.24-preview.2. Verify independent hosted identity if required and review release gates before publishing. Production NO-GO.
 
 
 ### MVP Release Readiness（已啟動）
 
 - [ ] P9 提交前審查完成，等待兩專案 Atomic Commit 授權。乾淨提交後重新建置與驗證鎖定產物來源。
 - [ ] 🔴 取得限定 Preview 的明確風險決策，或等待 Sandbox / Zod 與通知相依修復。2 High、2 Moderate 尚未解除。
-- [ ] 確認 GitHub preview-release 環境保護、既有標籤與草稿流程。Toolkit 0.7.1-preview.4、Tunnel Client 0.0.24-preview.1 為候選版本。
+- [ ] 確認 GitHub preview-release 環境保護、既有標籤與草稿流程。Toolkit 0.7.1-preview.4、Tunnel Client 0.0.24-preview.2 為候選版本。
 - [ ] 另行授權推送、建立標籤及發行。跨平台原生與正式環境門檻仍待驗收，Production NO-GO。
 
 ### Message-driven multiplexed STDIO（已啟動）

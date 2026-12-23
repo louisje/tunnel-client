@@ -1,0 +1,93 @@
+{
+  "base_commit": "8b46758",
+  "events": [
+    {
+      "test": "foreground90",
+      "time": "2026-12-23T07:39:58.705256064Z",
+      "direction": "outbound",
+      "elapsed_ns": null,
+      "has_error": null
+    },
+    {
+      "test": "short10",
+      "time": "2026-12-23T07:40:56.085722319Z",
+      "direction": "outbound",
+      "elapsed_ns": null,
+      "has_error": null
+    },
+    {
+      "test": "short10",
+      "time": "2026-12-23T07:40:56.092528464Z",
+      "direction": "inbound",
+      "elapsed_ns": 6705664,
+      "has_error": false
+    },
+    {
+      "test": "foreground90",
+      "time": "2026-12-23T07:41:28.713932422Z",
+      "direction": "inbound",
+      "elapsed_ns": 90008511757,
+      "has_error": false
+    },
+    {
+      "test": "background90",
+      "time": "2026-12-23T07:42:50.770649193Z",
+      "direction": "outbound",
+      "elapsed_ns": null,
+      "has_error": null
+    },
+    {
+      "test": "background90",
+      "time": "2026-12-23T07:43:00.780995076Z",
+      "direction": "inbound",
+      "elapsed_ns": 10010213842,
+      "has_error": false
+    },
+    {
+      "test": "foreground10",
+      "time": "2026-12-23T07:44:40.60691802Z",
+      "direction": "outbound",
+      "elapsed_ns": null,
+      "has_error": null
+    },
+    {
+      "test": "foreground10",
+      "time": "2026-12-23T07:44:50.616851094Z",
+      "direction": "inbound",
+      "elapsed_ns": 10009828354,
+      "has_error": false
+    },
+    {
+      "test": "foreground10",
+      "time": "2026-12-23T07:45:30.865975616Z",
+      "direction": "outbound",
+      "elapsed_ns": null,
+      "has_error": null
+    },
+    {
+      "test": "foreground10",
+      "time": "2026-12-23T07:45:40.87645028Z",
+      "direction": "inbound",
+      "elapsed_ns": 10010351784,
+      "has_error": false
+    }
+  ],
+  "foreground90_short10_same_metadata": {
+    "openai/session": true,
+    "sessionId": true,
+    "windowId": true
+  },
+  "background_execution": {
+    "id": "a799aa00-34dc-4ace-b621-82413ba6bef7",
+    "status": "completed",
+    "exit_code": 0,
+    "started_at_ms": 1798011770771,
+    "finished_at_ms": 1798011860779
+  },
+  "foreground90_execution": {
+    "id": "d8e4a46f-16ee-47a9-80c9-129c01a97bd2",
+    "status": "completed",
+    "exit_code": 0
+  },
+  "interpretation": "Short request completed during foreground90 at the Tunnel trace boundary. Metadata does not establish distinct conversation ownership. Background execution completed with exit 0. Foreground10 returned normally twice."
+}

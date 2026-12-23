@@ -1,0 +1,28 @@
+{
+  "toolkit": {
+    "preview": "0.7.1-preview.4",
+    "tested_artifact_source": "cd68ef9f03c1dc394a8716f1d44a7c02fe44b5d5",
+    "isolated_offline_stage": "pass",
+    "version_check": "pass",
+    "remote_tag_found": false,
+    "tampered_manifest_rejected": "pass"
+  },
+  "tunnel": {
+    "preview": "0.0.24-preview.2",
+    "build_source_base": "8b467584bd7590a62258418a41e28e2d593a105f",
+    "build_state": "uncommitted-fixture",
+    "build_exit": 0,
+    "build_execution_id": "18bb3fe5-e3c2-4c66-bf79-ea1d6fe3c719",
+    "binary_sha256": "3d9da239da4a5b6f5ffaf57b7b80641f17c868aa0d4873502ee058bcf640a570",
+    "isolated_stage_old_clean_artifact": "pass",
+    "stage_fixture_tests": "pass",
+    "remote_tag_found": false,
+    "tampered_and_unexpected_artifacts_rejected": "pass"
+  },
+  "limits": [
+    "The Tunnel preview.2 build is a local uncommitted fixture. Build clean artifacts from reviewed commits before release.",
+    "Staging uses new temporary directories. No service, profile, tag or release was changed.",
+    "Hosted trace overlap is recorded separately; conversation identity was not established."
+  ],
+  "production": "NO-GO"
+}

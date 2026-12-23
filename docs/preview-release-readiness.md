@@ -1,6 +1,6 @@
 # Local Preview candidate
 
-The independent candidate version is `scripts/preview-version` (0.0.24-preview.1).
+The independent candidate version is `scripts/preview-version` (0.0.24-preview.2).
 The stable source version and upstream release catalog remain unchanged.
 From a clean Linux ARM64 checkout run
 `bash scripts/build-local-preview.sh FULL_COMMIT OUTPUT_DIR`.
@@ -23,3 +23,21 @@ uses the protected preview-release environment. Configure and verify that
 environment and immutable tag rules before any release. No GitHub draft or
 publication has been exercised. Local fixtures do not establish a clean
 committed build; repeat the build after authorized commits.
+
+## P12.3 isolated staging
+
+After an authorized clean commit, build with
+`bash scripts/build-local-preview.sh FULL_COMMIT NEW_ARTIFACT_DIR` on Linux ARM64.
+Stage an independently reviewed artifact with
+`bash scripts/stage-local-preview.sh ARTIFACT_DIR FULL_COMMIT NEW_INSTALL_DIR`.
+The destination must be new and outside the checkout. Staging verifies the
+source tree, module locks, version and checksums, and leaves the active binary,
+profile and service untouched. Verify the source and artifact through a trusted
+channel before staging; checksums establish consistency, not publisher identity.
+
+The preview.2 build was tested as an uncommitted fixture. Clean release
+artifacts must be rebuilt after authorization. Keep the previous installation
+for rollback. Activation and any service restart require separate authorization.
+Toolkit preview.4 is staged independently; protocol compatibility is covered
+by the hosted acceptance evidence in [P12.3](evidence/p12-3/SHA256SUMS).
+Production remains NO-GO.

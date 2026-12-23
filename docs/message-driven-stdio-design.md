@@ -1599,4 +1599,23 @@ For a ready generation, repeated initialize requires matching owner values, incl
 
 P12.1 local full Go and race regressions passed (exit 0). Linux ARM64 candidate 0.0.24-preview.2 was built from uncommitted source for isolated hosted acceptance. Production remains NO-GO.
 
-P12.1 follow-up: the hosted Codex and OpenAI MCP clients supplied different clientInfo and capabilities without session IDs. Equivalent physical protocol initialization now reuses the existing result for matching owners, including two absent owners. Scoped Go Race and Fx/STDIO regression passed. Hosted acceptance remains pending.
+P12.1 follow-up: the hosted Codex and OpenAI MCP clients supplied different clientInfo and capabilities without session IDs. Equivalent physical protocol initialization now reuses the existing result for matching owners, including two absent owners. Scoped Go Race and Fx/STDIO regression passed. Hosted repeated initialization and subsequent calls passed on 8b46758.
+
+
+## P12 Preview hosted non-blocking acceptance
+
+The running Linux ARM64 client reported 8b46758 and the profile selected multiplexed. Concurrent connector calls with 5s and 6s long operations completed long-first. In the 6s trace, the short outbound request appeared about 1.98s after the long inbound response. The observed scheduling boundary is before the outbound trace; these measurements cannot distinguish Control Plane, connector scheduling or earlier Tunnel queueing. No Router defect was established.
+
+Background execution returned an ID, getExecution reported running, and cancellation subsequently reported cancelled. Later MCP calls succeeded. Local Dispatcher reverse-completion and Real Fx/STDIO routing, active cancellation, preservation and cancellation ACK tests passed. The hosted cross-request non-blocking criterion remains open. Verify with independent hosted callers and overlapping Tunnel arrivals before changing the transport. Production NO-GO.
+
+Sanitized traces and local test output are recorded in [P12 Preview evidence](evidence/p12-preview/SHA256SUMS). No production configuration or service was changed for this acceptance.
+
+## P12.3 integration evidence
+
+A short request completed between the outbound and inbound trace events of
+the 90-second request. The available session and window metadata matched,
+so distinct conversation ownership cannot be established from these logs.
+Background execution completed with exit 0; foreground 10-second requests
+returned normally. See [sanitized evidence](evidence/p12-3/SHA256SUMS).
+The isolated staging procedure is documented in
+[Preview readiness](preview-release-readiness.md). Production remains NO-GO.
