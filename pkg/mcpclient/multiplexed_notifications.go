@@ -39,6 +39,12 @@ func (r *multiplexedRouter) routeNotification(n *jsonrpc.Request) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if n.Method == executionNotificationMethod && r.executionReceiver != nil {
+		if !r.executionReceiver.receive(r.executionGeneration, n.Params, r.budget) {
+			r.notificationDrops++
+		}
+		return
+	}
 	if len(n.Params) > multiplexedNotificationMaxBytes {
 		r.notificationDrops++
 		return

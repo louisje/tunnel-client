@@ -4,6 +4,13 @@
 
 ## Planned
 
+### MVP Release Readiness（已啟動）
+
+- [ ] 完成 P4 候選範圍與來源雜湊審查，取得兩專案本機 Atomic Commit 授權。提交後由乾淨 commit 重建及驗證鎖定封存包。
+- [ ] 🔴 Sandbox Runtime / Zod 3 的 2 High 仍未修復。等待相容上游修復或明確發行風險決策。node-notifier / uuid 的 2 Moderate 需評估重大版本遷移，現有通知路徑使用 uuid v4。
+- [ ] 確認預覽版發行方式與適用平台。一般 npm 安裝可能解析不同間接依賴；鎖定封存包需解壓後執行 npm ci。發行前另審查標籤與工作流程。
+- [ ] 經各別授權後推送及發行。Hosted Dispatch、CP1～CP6 與非必要正式環境門檻暫緩。Production NO-GO。
+
 ### Message-driven multiplexed STDIO（已啟動）
 
 - [ ] M0–M5: baseline, persistent reader/router, lifecycle isolation, local notifications, opt-in integration and real acceptance. See [design and acceptance gates](docs/message-driven-stdio-design.md). M0/M1/M3/M4 locally accepted; M2 conditionally accepted; M5.1 scoped and general lifecycle logging Linux ARM64 local acceptance complete; see NOTE.md. Retain serialized default.
@@ -1045,3 +1052,22 @@ compatibility, macOS/Windows native acceptance, production resource policy
 and trust/deployment gates remain DEFERRED. Serialized remains the default.
 M6 local Terminal Toolkit receiver coordination follows this closure;
 hosted dispatch remains prohibited. Evidence: /tmp/tunnel-m5-local-final.YbiAcP21. Production NO-GO.
+
+### M6 — Local unsolicited notification integration
+
+- M6.a Local Receiver Acceptance: experimental router opt-in, trusted local
+  execution binding, conversation and physical-generation checks, bounded
+  queue, terminal-event deduplication, disconnect fencing. Local tests pass.
+- M6.b Terminal Toolkit publisher: local opt-in binding and terminal notices
+  implemented; child-process exchange with the Go receiver passed.
+- M6.c Local end-to-end acceptance: Go SDK MCP sessions with the Node
+  wire fixture, bounded receiver and scoped polling recovery passed.
+  Live TypeScript SDK build/session remain pending dependency availability.
+- M6.d Hosted dispatch and conversation wake-up: DEFERRED pending independent
+  Hosted Control Plane support and acceptance. Production NO-GO.
+
+Serialized remains the default. Multiplexed remains experimental opt-in.
+
+M6 local review is conditionally closed. Remaining gates are TypeScript Build,
+live TypeScript SDK acceptance and separately authorized hosted dispatch.
+Production remains NO-GO.

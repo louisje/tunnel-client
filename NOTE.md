@@ -4,6 +4,10 @@
 
 ## In Progress
 
+- MVP P4 Preview 安全風險處置：已核驗 P3 證據。Toolkit 的本機 TOML 讀取限制為 64 KiB、2048 行、單行 8192 bytes，拒絕非一般檔案及無效 UTF-8，新增負向測試。相容更新 smol-toml 1.9.1 及間接依賴。隔離來源 TypeScript Build 與完整回歸 251 PASS、2 既有 Skip、0 FAIL。
+- npm audit --omit=dev 剩 2 High（Sandbox Runtime / Zod 3 同一漏洞）及 2 Moderate（node-notifier / uuid）。Sandbox 僅接收本機設定與互動產生的權限，已有輸入容量限制，仍未修復上游漏洞。通知路徑使用 uuid v4，未發現受影響的 v3/v5/v6 自帶 buffer 呼叫。未接受發行風險，Production NO-GO。
+- P4 證據：/tmp/tunnel-mvp-p4.x6IVPRv6。候選尚未提交或發行；P3 封存產物不再代表最新來源。
+
 - L6–L7 Final Consolidation: .5d remains DEFERRED after isolated serial, cache-miss and compiler-size experiments still hit ENOSPC. Python regression 229 PASS. Historical checksum review found one appended L6.5c preflight log; its original 633-byte prefix matches the historical digest and is preserved separately. Local scoped acceptance and operational gates are separated in the consolidation matrix. L6.2d, L6.2e, L6.3–L6.5 and L7 remain OPEN. Production NO-GO. Evidence: /tmp/tunnel-l6-l7-consolidation.latest.
 
 - Codex Status: full uncached race passed outside E2E (85cb6d5b-4c9a-4e1a-a5b9-a49dea1fb08e); E2E build timeout followed by two runs reproducing both status HTTP timeouts (5c0a2c88-1409-4cf8-a8fd-310317e96feb and b8185308-bbde-4c7c-b5fa-a653da1dfd23). Baseline holds Bridge.mu across cmd.Start; causal attribution pending. CS1/CS2 baseline fixture passed race x3 (336b270c-c5a3-4546-a63a-bdab52d25b62, exit 0, package 1.543s, wall 18m59s); CS3/CS4 first two race batches passed on macOS (7eb4a2e4-01d9-40f9-84c8-9dfc4e6d4632, 0166408e-5ca2-42d0-abe7-5e203f91e20a); portable block/fail initialization cleanup and uncached full macOS package race passed (ad982bc3-2553-4664-abbd-6617dc6129d0, 1.926s); CS3/CS4 locally accepted, CS5 root/native-prefix targeted E2E passed (25c5d4da-679d-48f6-8c7d-7edca0e56151, 434.116s); gated HTTP fixture passed race x3 (00dff86c-1bd0-4edb-b7f4-d05e1b365887); CS5 scoped local acceptance complete; CS6 scoped macOS acceptance complete via split uncached regression; synchronous codexState capability probe remains separate risk (unbounded CombinedOutput on request path, no context, repeated process per request); Linux ARM64 runtime acceptance complete via split regression; Windows runtime acceptance pending; see [design](docs/codex-status-startup-isolation.md). No timeout increase.
@@ -1224,3 +1228,62 @@ Deferred acceptance
 Local closure does not enable production multiplexing or hosted dispatch.
 M6 local receiver coordination is next. Production NO-GO. Atomic Commit
 awaits approval.
+
+### M6.a Local Receiver Acceptance
+
+Implemented the opt-in Tunnel Client receiver and local routing contract.
+Trusted local bindings identify a conversation and execution within a
+physical generation. Invalid, stale, duplicate and overflowing notices are
+rejected. Disconnect clears the queue and fences the generation. Retired IDs
+remain reserved until generation advance; the 256-binding limit includes
+retired IDs. The queue holds at most 64 notices. No command output is carried.
+
+The mcpclient package regression and receiver Race fixtures passed. The
+Terminal Toolkit publisher was subsequently validated in M6.b.
+Existing method-only logging remains unchanged without receiver opt-in.
+Evidence: /tmp/tunnel-m6a.H4cBoUzw. Production NO-GO; hosted dispatch disabled.
+
+### M6.b Local publisher integration
+
+Terminal Toolkit now accepts an explicit trusted local binding and publishes
+one terminal notice after background output finalization. The sender has a
+64-notice bound including the active send, fences on connection close and
+falls back to polling on failure or overflow. No tool argument enables it.
+
+Local Node fixtures and the real child-to-Go receiver exchange passed.
+The SDK adapter was exercised with a local server double; installed SDK type
+checking and a live SDK session remain pending on this host (no node_modules).
+Evidence: /tmp/tunnel-m6b.J8Nqbakv. Serialized remains default; Production
+NO-GO and hosted dispatch disabled. Next: M6.c local recovery acceptance.
+
+### M6.c Local End-to-End Acceptance
+
+The experimental local tracker reconciles notifications with explicit polling
+against the endpoint captured at binding. It fences stale results on generation
+change or shutdown, rejects cross-conversation polls and limits each binding
+to one in-flight poll. Notification and poll results resolve at most once.
+Disconnect retains scoped polling until generation advance; replacement does
+not replay or silently rebind old executions.
+
+A real Go MCP SDK client session exercised a Node wire fixture with real child
+executions, notification loss, polling, cancellation, reconnect and shutdown.
+Receiver backpressure and concurrent poll/notification/shutdown races have
+specialist fixtures. Evidence: /tmp/tunnel-m6c.ORyjCn8b.
+The TypeScript SDK build and live TypeScript SDK server session remain
+DEFERRED. No installed dependencies or usable cached package index were found.
+Hosted dispatch remains disabled. Serialized is default; Production NO-GO.
+
+### M6 Local Final Review & Conditional Closure
+
+Local M6.a–c acceptance is complete. Review corrected the router shutdown
+barrier ordering and charged retained router notifications to the existing
+shared payload budget. Leases release on pop, retirement and disconnect.
+Binding slots and queue limits remain fixed. Polling and notices resolve at
+most once; old-generation results are rejected.
+
+Full Go and Go Race (-p=1) regressions and the Go SDK/Node wire session
+fixture passed. Node notification fixtures passed at M6.c. No TypeScript
+runtime dependencies were installed. TypeScript Build and live TypeScript
+SDK server acceptance remain DEFERRED, as does Hosted Dispatch. Serialized
+is default and multiplexed remains experimental. Production NO-GO.
+Evidence: /tmp/tunnel-m6-final.tyq8skSa. Atomic commits await authorization.

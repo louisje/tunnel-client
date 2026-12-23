@@ -1521,3 +1521,74 @@ lifecycle and production gates remain deferred. Release provenance and L7
 local recovery acceptance do not establish independent production trust.
 M6 local receiver coordination may follow; hosted notification dispatch
 requires separate acceptance. Production NO-GO.
+
+### M6.a Local receiver contract
+
+The experimental transport may be given an ExecutionReceiver and a captured
+physical generation. Trusted local code binds an execution ID to a conversation
+before accepting a notification. The `notifications/terminal-toolkit/execution`
+params contain exactly conversation, execution, generation and terminal status
+(completed, failed or cancelled). Unknown and duplicate fields are rejected.
+IDs are printable ASCII, at most 128 bytes; the encoded params limit is
+1024 bytes. The receiver has 256 generation-scoped binding slots and 64
+queued notices. Released IDs retain a tombstone until generation advance to
+prevent delayed events from reaching a reused identity.
+
+A full queue rejects the event without marking it delivered. Disconnect
+fences the captured generation and clears queued notices. Advancing requires
+a strictly newer generation. Consumers must recheck local ownership before
+acting. The receiver does not authenticate a hostile child; trusted local
+binding and transport ownership remain prerequisites. No hosted dispatch,
+automatic replay or conversation wake-up is enabled.
+
+### M6.b Local publisher contract
+
+Terminal Toolkit creates a binding only through a trusted local adapter,
+with a conversation identity and a physical-connection generation. The
+execution manager supplies its generated execution ID. Ordinary tool calls
+have no binding and emit no execution notices. A detached execution emits
+at most one completed, failed or cancelled notice after collectors and
+output file closure settle. Late detachment after completion is supported.
+
+Each physical connection owns one publisher. The queue holds at most 64
+notices including the active send. A send failure or overflow drops the
+notice; getExecution remains the recovery path. Closing the connection
+discards queued notices without waiting for a blocked sink. In-flight
+notices retain their original generation and cannot be accepted by a
+replacement receiver. The caller must establish trusted bindings on both
+sides and advance the receiver before using a replacement connection.
+
+A real Node child fixture exchanged framed notifications with the Go
+receiver probe. The SDK adapter was tested with a server double; a live
+SDK session and installed TypeScript build remain pending. M6.c covers
+reconnection and polling recovery. Production NO-GO.
+
+### M6.c Local recovery contract
+
+LocalExecutionTracker binds a conversation and execution to a trusted polling
+callback for one physical generation. It reconciles terminal notifications and
+explicit polling under one resolution lock. Polling occurs outside the lock;
+a result is rejected after release, generation change or shutdown. At most
+one poll per binding may be in flight. A full receiver queue leaves polling
+available. A disconnected generation may poll its original endpoint while
+that endpoint remains reachable. Advancing clears bindings and never
+automatically rebinds or replays work.
+
+The local session fixture uses a real Go MCP SDK client and a Node JSON-RPC
+wire server running ExecutionManager. It does not establish a live TypeScript
+SDK server session. TypeScript build and SDK server acceptance remain pending
+until the pinned dependencies are available. Hosted dispatch stays disabled.
+
+### M6 Local Final Review
+
+Router-delivered notices reserve their encoded parameter size against the
+existing shared multiplexer payload budget. A queued lease is released on
+pop, binding release, disconnect or generation advance. Standalone receivers
+use their own bounded budget. Fixed binding metadata remains separately
+count-bounded. These are accounted payload limits, not a process RSS limit.
+Router completion is signalled only after receiver generation fencing.
+
+Local Go and Go Race regression, receiver budget fixtures and the Go SDK /
+Node wire session passed. The TypeScript SDK build and live server session
+remain deferred. The local adapter is opt-in and requires trusted binding
+handoff. Hosted dispatch is disabled. Production NO-GO.

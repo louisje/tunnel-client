@@ -27,6 +27,8 @@ var errMultiplexedInitializationRequired = errors.New("MCP initialization requir
 // multiplexedRouter owns exactly one physical connection. It is deliberately
 // not wired into the dispatcher until lifecycle and notification policy land.
 type multiplexedRouter struct {
+	executionReceiver          *ExecutionReceiver
+	executionGeneration        uint64
 	observation                *ProtocolObservation
 	observationGeneration      string
 	consumerMu                 sync.Mutex
@@ -138,6 +140,9 @@ func (r *multiplexedRouter) startLocalConsumer(logger *slog.Logger) {
 
 func (r *multiplexedRouter) readLoop() {
 	defer close(r.done)
+	if r.executionReceiver != nil {
+		defer r.executionReceiver.Disconnect(r.executionGeneration)
+	}
 	if r.ownsHistory {
 		defer r.history.Close()
 	}
