@@ -4,6 +4,8 @@
 
 ## In Progress
 
+- P12.1 follow-up: hosted logs showed initialize_conflict on repeated initialize without a logged session ID. Accept equivalent repeated initialization when both owners are absent in the same physical generation; retain owner and parameter comparisons. Scoped regression passed. Production NO-GO.
+
 - P12.1 Integrated Acceptance: real Control Plane initialize ID 0 / 2025-11-25 / changing deadline reproduced RED then GREEN; same-owner mock Control Plane/Fx/STDIO E2E PASS. Full Go and Race completed with exit 0 (execution 243fa1a0-80e9-4d7d-9d8d-ba864025c7a3). Local uncommitted candidate 0.0.24-preview.2 built for Linux ARM64. Evidence /tmp/tunnel-p12.1-candidate.rLNAKB9n and /tmp/p12.1.aWZzl2. Hosted retry and owner availability unverified; Production NO-GO.
 
 

@@ -69,3 +69,61 @@ func TestP12InitializeIdentityBoundaries(t *testing.T) {
 	require.False(t, sameInitializeIdentity(a, []byte(`{"protocolVersion":"2025-11-25","_meta":{"other":false,"other":true}}`)))
 	require.False(t, sameInitializeIdentity(a, make([]byte, 65537)))
 }
+
+func TestP12RepeatedInitializeWithoutSessionID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, b := mcp.NewInMemoryTransports()
+	conn, e := a.Connect(ctx)
+	require.NoError(t, e)
+	peer, e := b.Connect(ctx)
+	require.NoError(t, e)
+	defer peer.Close()
+	m := &multiplexedGenerationManager{requireInit: true, shimInitialized: true}
+	defer m.Close()
+	require.NoError(t, m.replace(ctx, 1, conn, 4))
+	id, e := jsonrpc.MakeID(float64(0))
+	require.NoError(t, e)
+	first := &jsonrpc.Request{ID: id, Method: "initialize", Params: []byte(`{"protocolVersion":"2025-11-25","_meta":{"terminal-toolkit/responseDeadline":{"deadline":"first"}}}`)}
+	c, e := m.Connect(ctx)
+	require.NoError(t, e)
+	defer c.Close()
+	done := make(chan error, 1)
+	go func() { _, e := c.Write(ctx, nil, first); done <- e }()
+	q, e := peer.Read(ctx)
+	require.NoError(t, e)
+	require.NoError(t, <-done)
+	require.NoError(t, peer.Write(ctx, &jsonrpc.Response{ID: q.(*jsonrpc.Request).ID, Result: []byte(`{"protocolVersion":"2025-11-25"}`)}))
+	go func() { _, e := c.Read(ctx); done <- e }()
+	q, e = peer.Read(ctx)
+	require.NoError(t, e)
+	require.Equal(t, initializedNotificationMethod, q.(*jsonrpc.Request).Method)
+	require.NoError(t, <-done)
+	second := &jsonrpc.Request{ID: id, Method: "initialize", Params: []byte(`{"protocolVersion":"2025-11-25","_meta":{"terminal-toolkit/responseDeadline":{"deadline":"second"}}}`)}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		req  *jsonrpc.Request
+		ok   bool
+	}{
+		{"unowned retry", ctx, second, true},
+		{"different owner", tunnelctx.ContextWithSessionID(ctx, "other"), second, false},
+		{"different parameters", ctx, &jsonrpc.Request{ID: id, Method: "initialize", Params: []byte(`{"protocolVersion":"2024-11-05"}`)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, e := m.Connect(tc.ctx)
+			require.NoError(t, e)
+			defer c.Close()
+			_, e = c.Write(tc.ctx, nil, tc.req)
+			if !tc.ok {
+				require.ErrorIs(t, e, ErrMultiplexedInitializeConflict)
+				return
+			}
+			require.NoError(t, e)
+			r, e := c.Read(tc.ctx)
+			require.NoError(t, e)
+			require.Equal(t, id, r.(*jsonrpc.Response).ID)
+			require.JSONEq(t, `{"protocolVersion":"2025-11-25"}`, string(r.(*jsonrpc.Response).Result))
+		})
+	}
+}

@@ -4,7 +4,7 @@
 
 ## Planned
 
-- [ ] P12.1: local Go/Race and mock Fx/STDIO acceptance passed; candidate built. Validate isolated hosted retry and owner availability before enabling multiplexed production profile.
+- [ ] P12.1: local Go/Race and mock Fx/STDIO acceptance passed. Follow-up handles repeated initialize without session ID; verify hosted behavior before enabling multiplexed production profile.
 
 
 ### MVP Release Readiness（已啟動）

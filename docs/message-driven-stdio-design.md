@@ -1595,6 +1595,6 @@ handoff. Hosted dispatch is disabled. Production NO-GO.
 
 ## P12.1 repeated initialization
 
-For a ready generation, repeated initialize retains the nonempty matching owner requirement. Identity comparison excludes only the per-request terminal-toolkit/responseDeadline hint; all other metadata remains compared. Changed inputs are normalized only up to 64 KiB each; this is a transient input bound, not a heap/RSS guarantee. Conflicts use initialize_conflict diagnostic classification. Mock Control Plane/Fx/STDIO numeric ID 0 regression passed; actual hosted owner and reconnect behavior remain unverified. Production NO-GO.
+For a ready generation, repeated initialize requires matching owner values, including when both are absent. A known owner and an absent or different owner remain distinct. Identity comparison excludes only the per-request terminal-toolkit/responseDeadline hint; all other metadata remains compared. Changed inputs are normalized only up to 64 KiB each; this is a transient input bound, not a heap/RSS guarantee. Conflicts use initialize_conflict diagnostic classification. Mock Control Plane/Fx/STDIO numeric ID 0 regression passed; actual hosted owner and reconnect behavior remain unverified. Production NO-GO.
 
 P12.1 local full Go and race regressions passed (exit 0). Linux ARM64 candidate 0.0.24-preview.2 was built from uncommitted source for isolated hosted acceptance. Production remains NO-GO.
