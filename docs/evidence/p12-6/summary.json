@@ -1,0 +1,59 @@
+{
+  "scope": "Isolated local Preview operations; no production services or hosted control plane",
+  "toolkit_version": "0.7.1-preview.4",
+  "tunnel_version": "0.0.24-preview.2",
+  "toolkit_standalone": {
+    "status": "PASS",
+    "private_socket": true,
+    "initialize": true,
+    "tools_list": 35,
+    "execute": true
+  },
+  "paired_local_transition": [
+    {
+      "pair": "previous",
+      "toolkit": "0.7.1-preview.3",
+      "tunnel": "0.0.24-preview.1",
+      "status": "PASS",
+      "profile_loaded": true,
+      "local_readiness": true,
+      "initialize": true,
+      "tools_list": 35,
+      "execute": true
+    },
+    {
+      "pair": "current",
+      "toolkit": "0.7.1-preview.4",
+      "tunnel": "0.0.24-preview.2",
+      "status": "PASS",
+      "profile_loaded": true,
+      "local_readiness": true,
+      "initialize": true,
+      "tools_list": 35,
+      "execute": true
+    },
+    {
+      "pair": "previous",
+      "toolkit": "0.7.1-preview.3",
+      "tunnel": "0.0.24-preview.1",
+      "status": "PASS",
+      "profile_loaded": true,
+      "local_readiness": true,
+      "initialize": true,
+      "tools_list": 35,
+      "execute": true
+    }
+  ],
+  "negative_checks": [
+    "missing Toolkit bootstrap rejected",
+    "missing Tunnel binary rejected"
+  ],
+  "source_artifacts": "P12.4 clean artifacts and isolated staged baselines; Toolkit preview.3 has historical SHA-256 only",
+  "limits": [
+    "Local Go dev proxy and loopback health endpoint only",
+    "No production profile, service manager, credentials, or hosted activation tested",
+    "Remote CI remains DEFERRED"
+  ],
+  "script_sha256": "4ad0724362e1478e6952159043fa0cb58c74b95bcf67fae33b6742f180f27946",
+  "production": "NO-GO"
+}

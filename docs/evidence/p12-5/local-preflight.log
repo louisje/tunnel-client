@@ -1,0 +1,5 @@
+verify PASS
+Local artifact: PASS (0.0.24-preview.2, beed5fdeb896c97df180ee9edb9b7299816edd1d)
+Remote CI: DEFERRED (not queried)
+Publication: NO-GO
+Incorrect source: rejected

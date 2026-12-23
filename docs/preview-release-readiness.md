@@ -35,8 +35,7 @@ source tree, module locks, version and checksums, and leaves the active binary,
 profile and service untouched. Verify the source and artifact through a trusted
 channel before staging; checksums establish consistency, not publisher identity.
 
-The preview.2 build was tested as an uncommitted fixture. Clean release
-artifacts must be rebuilt after authorization. Keep the previous installation
+The preview.2 clean build and isolated staging passed in P12.4. Keep the previous installation
 for rollback. Activation and any service restart require separate authorization.
 Toolkit preview.4 is staged independently; protocol compatibility is covered
 by the hosted acceptance evidence in [P12.3](evidence/p12-3/SHA256SUMS).
@@ -60,3 +59,34 @@ profile, service or installation was changed.
 
 See [P12.4 evidence](evidence/p12-4/SHA256SUMS). Publication, activation and
 remaining release gates require separate authorization. Production NO-GO.
+
+
+## P12.5 local readiness and deferred CI
+
+From a checkout containing the reviewed source, run
+`bash scripts/check-preview-readiness.sh ARTIFACT_DIR FULL_COMMIT`.
+The command verifies the local artifact against the specified Git commit and
+lock files. It does not install, publish, query GitHub or authenticate the
+publisher. Use a trusted source and artifact channel. A local PASS leaves
+remote CI DEFERRED and publication NO-GO.
+
+The last observed Toolkit CI #134 had six successful Linux/Windows jobs
+and four queued macOS build/test jobs for Node 22 and 24. The last observed
+Tunnel release #54 skipped all seven jobs. No Build binaries run was observed
+for ea54db0. Its push trigger filters changes to cmd, pkg, go.mod, go.sum and
+the workflow itself; the P12.4 changes were outside those paths. A skipped
+release provides no build or test acceptance. These are recorded observations,
+not a fresh CI query. Do not mark deferred jobs as passed.
+
+Local preflight passed against the P12.4 artifacts and rejected an incorrect
+source SHA. See [P12.5 evidence](evidence/p12-5/SHA256SUMS). Resume remote
+verification when authorized and capacity permits. Release risk decisions,
+publication and service activation remain pending. Production NO-GO.
+
+## P12.6 operational acceptance
+
+Use the [Preview operations runbook](preview-operations.md) after local
+provenance verification and staging. The isolated smoke checks passed for
+the staged candidates. Real service activation and rollback remain separate
+release decisions. Remote CI stays DEFERRED and Production remains NO-GO.
+See [P12.6 evidence](evidence/p12-6/SHA256SUMS).
