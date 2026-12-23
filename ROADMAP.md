@@ -6,10 +6,10 @@
 
 ### MVP Release Readiness（已啟動）
 
-- [ ] 完成 P4 候選範圍與來源雜湊審查，取得兩專案本機 Atomic Commit 授權。提交後由乾淨 commit 重建及驗證鎖定封存包。
-- [ ] 🔴 Sandbox Runtime / Zod 3 的 2 High 仍未修復。等待相容上游修復或明確發行風險決策。node-notifier / uuid 的 2 Moderate 需評估重大版本遷移，現有通知路徑使用 uuid v4。
-- [ ] 確認預覽版發行方式與適用平台。一般 npm 安裝可能解析不同間接依賴；鎖定封存包需解壓後執行 npm ci。發行前另審查標籤與工作流程。
-- [ ] 經各別授權後推送及發行。Hosted Dispatch、CP1～CP6 與非必要正式環境門檻暫緩。Production NO-GO。
+- [ ] P9 提交前審查完成，等待兩專案 Atomic Commit 授權。乾淨提交後重新建置與驗證鎖定產物來源。
+- [ ] 🔴 取得限定 Preview 的明確風險決策，或等待 Sandbox / Zod 與通知相依修復。2 High、2 Moderate 尚未解除。
+- [ ] 確認 GitHub preview-release 環境保護、既有標籤與草稿流程。Toolkit 0.7.1-preview.4、Tunnel Client 0.0.24-preview.1 為候選版本。
+- [ ] 另行授權推送、建立標籤及發行。跨平台原生與正式環境門檻仍待驗收，Production NO-GO。
 
 ### Message-driven multiplexed STDIO（已啟動）
 

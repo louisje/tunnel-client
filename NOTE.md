@@ -4,9 +4,9 @@
 
 ## In Progress
 
-- MVP P4 Preview 安全風險處置：已核驗 P3 證據。Toolkit 的本機 TOML 讀取限制為 64 KiB、2048 行、單行 8192 bytes，拒絕非一般檔案及無效 UTF-8，新增負向測試。相容更新 smol-toml 1.9.1 及間接依賴。隔離來源 TypeScript Build 與完整回歸 251 PASS、2 既有 Skip、0 FAIL。
-- npm audit --omit=dev 剩 2 High（Sandbox Runtime / Zod 3 同一漏洞）及 2 Moderate（node-notifier / uuid）。Sandbox 僅接收本機設定與互動產生的權限，已有輸入容量限制，仍未修復上游漏洞。通知路徑使用 uuid v4，未發現受影響的 v3/v5/v6 自帶 buffer 呼叫。未接受發行風險，Production NO-GO。
-- P4 證據：/tmp/tunnel-mvp-p4.x6IVPRv6。候選尚未提交或發行；P3 封存產物不再代表最新來源。
+- MVP P9 Preview 提交前審查：已修正乾淨 Git 封存來源隔離、產物原子輸出、版本與鎖定檔綁定、精確產物清單及發行權限隔離。P8 的 61 筆證據與 18 檔已核對。
+- 等待兩專案 Atomic Commit 授權。提交後須從乾淨提交重建並驗收；Preview 草稿需受保護環境及同提交標籤。🔴 2 High、2 Moderate 風險尚未接受，Production NO-GO。
+- P9 證據位於 /tmp/mvp9.YiKmZdmc；未提交、推送、發行或重啟服務。
 
 - L6–L7 Final Consolidation: .5d remains DEFERRED after isolated serial, cache-miss and compiler-size experiments still hit ENOSPC. Python regression 229 PASS. Historical checksum review found one appended L6.5c preflight log; its original 633-byte prefix matches the historical digest and is preserved separately. Local scoped acceptance and operational gates are separated in the consolidation matrix. L6.2d, L6.2e, L6.3–L6.5 and L7 remain OPEN. Production NO-GO. Evidence: /tmp/tunnel-l6-l7-consolidation.latest.
 
