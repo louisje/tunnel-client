@@ -4,6 +4,12 @@
 
 ## In Progress
 
+- 2026-12-24 07:27（台北）：唯讀收尾完成，Toolkit 報告 `/tmp/terminal-toolkit-full-test.log` 僅列 2 SKIP 總數，既有 POSIX/PATH 條件可查但本次實際跳過名稱無法直接核實；未重跑或改 skip policy/timeout。Tunnel Go 輸出有 77 個 package（含無測試檔），exit 0、無失敗，未提供逐項 skip 計數。兩案 diff check PASS，僅 NOTE、ROADMAP、docs/p13-first-use.md 文件異動及 Tunnel 原有未追蹤項目保留。非阻塞式 MCP 正常本機回歸階段完成（有上述待驗/報告限制）；下一關固定候選、完整交付與外部平台/服務驗收。未提交推送，Production NO-GO。
+
+- 2026-12-24 07:25（台北）：兩案 Linux ARM64 完整本機測試入口依序執行完畢。Toolkit `e3950f2`、Node v22.23.5、`npm test` 先 build 再測試，263 項／261 PASS／2 SKIP／0 FAIL，exit 0；Tunnel `8530808`、Go 1.27.5、`go test ./... -count=1` 所有回報套件（含本機 E2E）exit 0。兩案既有 diagnose/help 提示已核對，無需修正缺陷。Toolkit SKIP 具體條件待核對，不能計為 PASS；外部服務與跨平台未驗，未修改功能、未提交推送。Production NO-GO。
+
+- 2026-12-24 07:21（台北）：Louis 要求完整本機回歸與使用文件。03:22 第一輪紀錄及兩案總路線已正常推送（Toolkit `e3950f2`／Tunnel `8530808`）。Selina 更新 [首次使用、非阻塞式狀態判定與修復](docs/p13-first-use.md)，區分待執行、執行中、失敗、取消待確認及終態，提示逾時/未知結果不得盲目重複具副作用操作；本機摘要與正式服務驗收分開。完整本機回歸進行中，文件未提交推送。Production NO-GO。
+
 - 2026-12-24 03:22（台北）：非阻塞式 MCP 第一輪本機 CLI／相容性回歸結案 PASS_LOCAL。`go test ./cmd/client -count=1` exit 0，本機 loopback stub 與合成 fixture 驗證 CLI、doctor、health、profile、diagnose。無需修正缺陷，未修改功能或連外部服務。master/origin/master `ee847be` 不變；保留既有未追蹤檔。本輪新文件未提交推送，完整套件、跨平台、真實服務與正式交付待驗；Production NO-GO。
 
 - 2026-12-24 03:20（台北）：Tunnel 離線 diagnose／CLI 狀態專項 PASS。合成 doctor、health、request 資料核對錯誤分類、健康/就緒、修復提示、關聯摘要；白名單輸出未洩漏合成私密字串、endpoint body、原始 request ID；錯誤輸入及邊界測試通過。diagnose、health、doctor 相關 Go 測試 exit 0。無可重現顯示或文案缺陷，未改程式碼、未觸及外部服務；跨平台、完整回歸、真實服務端到端診斷仍待。Production NO-GO。

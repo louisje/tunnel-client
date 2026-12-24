@@ -34,13 +34,16 @@
 | 主線產品品質 | Skills 分頁、既有診斷、CLI 相容性 | 本機專項 PASS；完整回歸及真實跨平台介面仍待 |
 | MVP Release Readiness | 正式候選來源、鎖檔/封裝、SBOM、簽署、CI 與真實產品驗收 | OPEN；正式上線尚未核准，Production NO-GO |
 
+使用文件：[首次使用、非阻塞式狀態判定與修復](docs/p13-first-use.md)。2026-12-24 已補充本機狀態解讀、逾時/取消、不確定結果與診斷遮蔽說明，完整本機回歸入口已執行：Toolkit 261 PASS／2 SKIP／0 FAIL（263 項，exit 0），Tunnel Go 全套及本機 E2E exit 0。Toolkit 兩項 SKIP 的名稱/條件待核對，不計 PASS。
+
 下一步順序：本機完整回歸與使用文件 → 固定候選及產物證據 → 支援平台原生安裝/遷移、CI 與實際產品環境驗收 → 風險審查與獨立發行核准。已通過的 P12/P13 不重複；保留序列化預設、現行權限、隔離及安全邊界。
 
 - [x] 沿用 P12 Preview 跨對話驗收及 P13 本機產品化證據；2026-12-23 使用者確認 P12 測試通過。
 - [x] 2026-12-24 03:17：配套 Toolkit 六種 diagnose 狀態、輸出及遮蔽專項 14/14、build、diff check PASS；本次未修改 Tunnel 程式碼。
 - [x] 2026-12-24 03:20：Tunnel 自身離線診斷與 CLI 狀態專項 PASS；合成 doctor、health、request 資料驗證錯誤分類、就緒狀態、修復提示及摘要遮蔽；diagnose、health、doctor 相關 Go 測試 exit 0。無可重現缺陷，未修改程式碼。
 - [x] 2026-12-24 03:22：`go test ./cmd/client -count=1` 本機 CLI package exit 0（loopback stub 與合成 fixture，CLI／doctor／health／profile／diagnose）；未發現需修正缺陷、未連外部服務。
-- [ ] 全套回歸、跨平台及真實服務端到端診斷仍待驗；保持現行權限、隔離與資源限制，不把本機選定測項或合成 fixture 當正式環境驗收。
+- [x] 2026-12-24 07:25：Linux ARM64 Go 全套 `go test ./... -count=1` exit 0，77 個回報 package（含本機 E2E、無測試檔項目），exit 0、無失敗；Go 1.27.5，HEAD `8530808`。原報告未列逐項 skip 統計，不宣稱無 skip。診斷/help 核對，無新程式修改。
+- [ ] 跨平台及真實服務端到端診斷仍待驗；保持現行權限、隔離與資源限制，本機 fixture 不等於正式環境驗收。
 - [ ] 正式候選、跨平台、Hosted Control Plane 與真實服務驗收仍依 Release Readiness 門檻。Production NO-GO。
 
 ### Message-driven multiplexed STDIO（已啟動）

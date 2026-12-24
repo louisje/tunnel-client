@@ -110,7 +110,7 @@ def exercise(root, toolkit, staged, historical):
         bootstrap = pair / "toolkit/package/bootstrap.cjs"
         tunnel = pair / "tunnel" / BINARY
         tk_version, tc_version, source = (("0.7.1-preview.3", "0.0.24-preview.1", OLD)
-                                          if label == "old" else ("0.7.1-preview.4", "0.0.24-preview.2", NEW))
+                                          if label == "old" else ("0.7.1-preview.5", "0.0.24-preview.3", NEW))
         assert digest(tunnel) == PINS[label][1]
         assert run(node, bootstrap, "--version") == "terminal-toolkit v" + tk_version
         assert run(tunnel, "--version").startswith(tc_version + "+" + source)
