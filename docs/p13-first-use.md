@@ -48,3 +48,7 @@ CLI 的健康、就緒與作業結果是不同訊號。`doctor` 僅協助核對�
 ## 驗收及限制
 
 空白及既有合成設定、dry-run 不寫入、備份保留、缺執行檔/設定參照修復、自訂目錄一致性、Go 四項專項均通過。跨案本機 Toolkit MCP initialize、35 個工具列舉、無害請求及 EOF 正常停止通過；不是實際 tunnel 驗收。證據 `/tmp/p136.DBcMf8bt/evidence/`，manifest SHA-256 `ed6999b147a043ab60e4f3f6ea254e2547ecbfda0ec4ce9c67c240a15199111c`。沒有正式服務操作或實際設定變更。
+
+## 目前候選的本機交付限制
+
+Tunnel preview.3 來源為 `20daec98fee207da3c842d3dece07eb7cf2df874`，binary SHA-256 `8a96ae1937385243dbcad0a59fe04382a2c627a8629e2597e5a805a7f1e3c39a`。官方 client release-shaped SBOM verifier 對本機 unsigned staging 正向 exit 0；隔離副本改動 binary 後負向 exit 1。sidecar `/tmp/tunnel-client-0.0.24-preview.3-linux-arm64.spdx.json` SHA-256 `1fbdc1efdf5d66cce93e1c2bed3ca879753328bc30bab5ccd7bf0df5716c8358`。官方 P12 `preview_transition_test.py` 的來源/PINS 常數與 `select()` 硬編碼版本標籤彼此不一致；current preview.3 binary hash 不符合 fixture pin，因此未執行。既有 `.2→.3` pointer rehearsal 不等於服務或設定遷移。Evidence index `/tmp/p15-local-candidate-evidence.json` SHA-256 `22e53a91d83b234953c1395e96b8717aaeebc797561dd152ee877766d2f78164`。外部簽署、CI、其他平台、Hosted Control Plane 及真實 tunnel 仍 DEFERRED，Production NO-GO。

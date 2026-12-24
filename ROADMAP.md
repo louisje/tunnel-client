@@ -11,14 +11,14 @@
 
 ### MVP Release Readiness（已啟動；承接 P12／P13 外部交付門檻）
 
-- [ ] 正式 P13 候選：核准版本、固定乾淨來源、配套產物及 SPDX SBOM、鎖檔封裝、完整來源與產物校驗；正式 ZIP／離線安裝、簽署待驗收。舊歷史雜湊差異與 Toolkit 舊版來源證據缺口保留。
+- [ ] 正式候選仍未核准。Toolkit 0.7.1-preview.5（source `16659eb6c0c4c41b88593129c98bb998386906a3`）及 Tunnel 0.0.24-preview.3（source `20daec98fee207da3c842d3dece07eb7cf2df874`）本機 build/install/provenance/SHA/離線 smoke PASS；payload SPDX inventory hash 核對 PASS。Toolkit `check-preview-readiness.sh` exit 0 只驗 Preview artifact/provenance，repo 無 release-sidecar verifier。Tunnel unsigned release-shaped client staging 已用候選 binary SHA `8a96ae1937385243dbcad0a59fe04382a2c627a8629e2597e5a805a7f1e3c39a`、source LICENSE/NOTICE/cloudflared manifest、官方 artifact license report builder 及既有 L6 cloudflared pin 建置；cloudflared 2026.10.2/release commit `002a5ccaf75a4e612bfa451063c1d82a2d13336b`/module sum/manifest/hash 相符，但 binary provenance project HEAD 是舊版 `e84eeb7` 且未簽署。官方 client SBOM positive exit 0，隔離 binary mutation negative exit 1（SHA mismatch）；SBOM `/tmp/tunnel-client-0.0.24-preview.3-linux-arm64.spdx.json` SHA `1fbdc1efdf5d66cce93e1c2bed3ca879753328bc30bab5ccd7bf0df5716c8358`。官方 Tunnel `preview_transition_test.py` 的 OLD/NEW/TOOLKIT source 與 PINS 常數仍是 P12 值，但 `select()` 硬編碼 Toolkit `.3/.5`、Tunnel `.1/.3` 標籤，與來源／hash pins 不一致；現有 Tunnel `.2`、Toolkit `.4` hash 符合 PINS["new"]，候選 `.3/.5` 不符。fixture 未執行。既有 pointer-only rehearsal `/tmp/p15-version-transition/result.json` SHA `398acf33c45834c43f45853aa03558ac724e91642b40bf5f57edcfdfc127eb7f` 不代表 service/config migration。正式 archive provenance、signer/trust、CI、其餘平台、外部服務仍 DEFERRED；Production NO-GO。Evidence index `/tmp/p15-local-candidate-evidence.json` SHA `22e53a91d83b234953c1395e96b8717aaeebc797561dd152ee877766d2f78164`.
 - [ ] P12.5 遠端 CI：補齊未完成的 Toolkit macOS 與 Tunnel Build binaries 驗收，核對支援平台（含 macOS／Windows 原生）、實際安裝及設定遷移。queued／skipped／deferred 不算 PASS。
 - [ ] P12.6／P13 實際產品環境：正式服務管理器、跨程序設定及診斷、GUI、Hosted Control Plane、真實 tunnel、升降版／受保護回退／執行中作業遷移依各自驗收及授權門檻另案進行。
 - [ ] 真實發行與部署仍須獨立核准；本機結案不等於正式候選、發行或 Production GO。
 
 - [x] P9 提交及乾淨候選產物建置已由 P12.4 完成；後續發行仍需獨立授權。
 - [ ] 🔴 取得限定 Preview 的明確風險決策，或等待 Sandbox / Zod 與通知相依修復。2 High、2 Moderate 尚未解除。
-- [ ] 確認 GitHub preview-release 環境保護、既有標籤與草稿流程。Toolkit 0.7.1-preview.4、Tunnel Client 0.0.24-preview.2 為候選版本。
+- [ ] 確認 GitHub preview-release 環境保護、既有標籤與草稿流程。P12 歷史版本為 Toolkit 0.7.1-preview.4、Tunnel Client 0.0.24-preview.2；本機候選提案為 Toolkit 0.7.1-preview.5、Tunnel Client 0.0.24-preview.3，尚未建立 tag 或正式發行。
 - [ ] 另行授權推送、建立標籤及發行。跨平台原生與正式環境門檻仍待驗收，Production NO-GO。
 
 ### 非阻塞式 MCP 產品化（已啟動）
