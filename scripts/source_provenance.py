@@ -18,9 +18,17 @@ def paths(raw):
     return [os.fsdecode(p) for p in raw.split(b"\0") if p]
 
 
+def file_mode_representable():
+    """Whether this host exposes Git's POSIX executable bit on regular files."""
+    return not (os.name == "nt" or sys.platform.startswith(("msys", "cygwin")))
+
+
 def snapshot(root, excluded=(), release=False):
     root = Path(root).resolve()
-    if Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != root:
+    # Comparing --show-toplevel paths is unreliable on MSYS Git: it may
+    # report the translated POSIX path for a native Windows cwd. The empty
+    # prefix is a path-agnostic check that --root is the repository root.
+    if git(root, "rev-parse", "--show-prefix").rstrip(b"\n"):
         raise ValueError("repository root required")
     head = git(root, "rev-parse", "HEAD").decode().strip()
     if git(root, "ls-files", "-u", "-z"):
@@ -51,7 +59,9 @@ def snapshot(root, excluded=(), release=False):
     excluded = set(excluded)
     if not excluded <= untracked:
         raise ValueError("exclusions must name existing nonignored untracked files")
-    dirty = bool(git(root, "-c", "core.fileMode=true", "status", "--porcelain=v1", "-z", "--untracked-files=all"))
+    mode_bits_representable = file_mode_representable()
+    file_mode = "true" if mode_bits_representable else "false"
+    dirty = bool(git(root, "-c", "core.fileMode="+file_mode, "status", "--porcelain=v1", "-z", "--untracked-files=all"))
     dirty = dirty or index_map != head_map or bool(untracked)
     if release and (dirty or excluded):
         raise ValueError("release source requires a clean working tree")
@@ -76,6 +86,11 @@ def snapshot(root, excluded=(), release=False):
         if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise ValueError("source changed during capture: " + name)
         executable = bool(before.st_mode & stat.S_IXUSR)
+        if name in tracked and not mode_bits_representable:
+            # Windows filesystems do not reliably expose Git's POSIX executable
+            # bit. The index is the mode authority there; index_map != head_map
+            # above still rejects staged mode changes.
+            executable = index_map[name][0] == "100755"
         if name in tracked and index_map[name] != ("100755" if executable else "100644", blob.hexdigest()):
             dirty = True
             if release:

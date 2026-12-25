@@ -2,6 +2,7 @@ import tempfile
 import subprocess
 import sys
 import json
+import os
 from unittest.mock import patch
 import source_provenance
 import unittest
@@ -15,6 +16,8 @@ class SourceProvenanceTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         git(self.root, "init", "-q")
+        # Keep synthetic fixture bytes stable across Windows Git autocrlf setups.
+        git(self.root, "config", "core.autocrlf", "false")
         (self.root / "source").write_text("original")
         (self.root / ".gitignore").write_text("ignored\n")
         git(self.root, "add", ".")
@@ -64,9 +67,16 @@ class SourceProvenanceTest(unittest.TestCase):
         p = self.root / "source"
         a = capture(self.root)
         p.chmod(0o755)
-        self.assertNotEqual(a, capture(self.root))
-        (self.root / "line\nbreak").write_text("x")
-        self.assertIn("line\nbreak", [f["path"] for f in capture(self.root)["files"]])
+        after_chmod = capture(self.root)
+        if source_provenance.file_mode_representable():
+            self.assertNotEqual(a, after_chmod)
+        else:
+            self.assertEqual(a, after_chmod)
+        # Win32 file names cannot contain line breaks; keep this byte-safe
+        # Git path case on POSIX, where it is a valid filename.
+        if os.name != "nt":
+            (self.root / "line\nbreak").write_text("x")
+            self.assertIn("line\nbreak", [f["path"] for f in capture(self.root)["files"]])
 
     def test_index_flags(self):
         for flag, undo in [("--assume-unchanged", "--no-assume-unchanged"),
@@ -154,8 +164,32 @@ class SourceProvenanceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(raw, actual)
 
+    def test_windows_mode_authority_preserves_content_and_index_gates(self):
+        source = self.root / "source"
+        source.chmod(0o755)
+        with patch.object(source_provenance, "file_mode_representable", return_value=False):
+            clean = capture(self.root, release=True)
+            self.assertFalse(clean["dirty"])
+            source_record = next(f for f in clean["files"] if f["path"] == "source")
+            self.assertFalse(source_record["executable"])
+
+            source.write_text("changed")
+            self.assertTrue(capture(self.root)["dirty"])
+            with self.assertRaises(ValueError):
+                capture(self.root, release=True)
+
+            source.write_text("original")
+            git(self.root, "update-index", "--chmod=+x", "source")
+            with self.assertRaisesRegex(ValueError, "clean working tree"):
+                capture(self.root, release=True)
+            git(self.root, "update-index", "--chmod=-x", "source")
+            self.assertFalse(capture(self.root, release=True)["dirty"])
+
     def test_release_mode_mismatch(self):
-        (self.root / "source").chmod(0o755)
+        if source_provenance.file_mode_representable():
+            (self.root / "source").chmod(0o755)
+        else:
+            git(self.root, "update-index", "--chmod=+x", "source")
         with self.assertRaises(ValueError):
             capture(self.root, release=True)
 

@@ -27,6 +27,11 @@ die() {
   exit 1
 }
 
+strip_terminal_cr() {
+  local value="$1"
+  printf '%s' "${value%$'\r'}"
+}
+
 require_proxy_only_goproxy() {
   local proxy="${GOPROXY:-}"
   [[ -n "${proxy}" ]] || die "GOPROXY is required and must name a module proxy without a direct fallback"
@@ -126,6 +131,7 @@ print("\t".join(str(manifest[field]) for field in required))
 ); then
   die "invalid manifest or unsupported cloudflared platform: ${platform}"
 fi
+build_time="$(strip_terminal_cr "${build_time}")"
 
 if [[ "${describe}" == "true" ]]; then
   printf '%s\t%s@%s\t%s\t%s\t%s\n' \
@@ -177,6 +183,7 @@ print("\t".join(module[field] for field in required))
 ); then
   die "could not inspect downloaded Go module metadata"
 fi
+actual_go_mod_sum="$(strip_terminal_cr "${actual_go_mod_sum}")"
 
 [[ "${actual_module_sum}" == "${module_sum}" ]] ||
   die "Go module checksum mismatch: got ${actual_module_sum}, want ${module_sum}"
