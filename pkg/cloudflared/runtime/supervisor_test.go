@@ -309,7 +309,8 @@ func TestSupervisorMonitorKeepsExitFailureAfterInFlightReadyProbe(t *testing.T) 
 func TestSupervisorForcesManagementDiagnosticsOffInChild(t *testing.T) {
 	t.Parallel()
 
-	supervisor, state := newTestSupervisor(t, io.Discard, "secret-cloudflared-token", "--helper-mode", "ready", "--helper-require-management-diagnostics-disabled", "1")
+	var logs lockedBuffer
+	supervisor, state := newTestSupervisor(t, &logs, "secret-cloudflared-token", "--helper-mode", "ready", "--helper-require-management-diagnostics-disabled", "1")
 	newCommand := supervisor.newCommand
 	supervisor.newCommand = func(path string, args ...string) *exec.Cmd {
 		cmd := newCommand(path, args...)
@@ -320,10 +321,11 @@ func TestSupervisorForcesManagementDiagnosticsOffInChild(t *testing.T) {
 		)
 		return cmd
 	}
-	require.NoError(t, startTestSupervisor(supervisor))
+	startErr := startTestSupervisor(supervisor)
+	require.NoError(t, startErr, "child output:\n%s", logs.String())
 
 	ready, reason := state.Readiness()
-	require.True(t, ready, reason)
+	require.True(t, ready, "readiness: %s\nchild output:\n%s", reason, logs.String())
 
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stopCancel()

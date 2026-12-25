@@ -47,7 +47,18 @@ func TestHarnessStdioLegacyDiscoveryFallbackAcrossReconnects(t *testing.T) {
 				}
 				payload, err := json.Marshal(request)
 				require.NoError(t, err)
-				wantMessages = append(wantMessages, payload)
+				wantPayload := payload
+				if method == "tools/call" {
+					// The dispatcher attaches its selected effective STDIO mode;
+					// upstream command bytes remain unmodified. Preserve exact
+					// downstream assertions across reconnects for all other fields.
+					var expected map[string]any
+					require.NoError(t, json.Unmarshal(payload, &expected))
+					expected["params"].(map[string]any)["_meta"] = map[string]any{"terminal-toolkit/stdioForwardingMode": "serialized"}
+					wantPayload, err = json.Marshal(expected)
+					require.NoError(t, err)
+				}
+				wantMessages = append(wantMessages, wantPayload)
 				requestID := fmt.Sprintf("legacy-discovery-%d", len(commands))
 				commands = append(commands, mocktunnelservice.CommandResponse{
 					Command: mocktunnelservice.NewCommand(requestID, payload, nil),

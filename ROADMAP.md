@@ -12,7 +12,7 @@
 
 ### W Windows AMD64 / MSYS2 原生驗收（已啟動）
 
-- [ ] W1 原生工具鏈、建置、跨平台 CLI/Runtime、搜尋與 VFS 專項，以及 Tunnel Windows build/回歸。Toolkit build PASS，六檔組合 43 PASS/1 SKIP/0 FAIL；Tunnel compile-only、cmd/client 與 Job Object 專項 PASS。完整 Windows 回歸兩案 exit 1（Toolkit 196 PASS/14 SKIP/53 FAIL，Tunnel E2E 10m timeout、cloudflared/runtime 與 codexappserver）。按實際根因分組解決，保留原結果；未結案，進度見 NOTE。
+- [ ] W1 原生工具鏈、建置、跨平台 CLI/Runtime、搜尋與 VFS 專項，以及 Tunnel Windows build/回歸。Tunnel 原生 `go test -p 1 ./... -count=1` 完整回歸 exit 0（64 有測試 package OK／13 無測試檔／0 FAIL），Job Object 與 native compile PASS；保留原兩輪失敗證據。Toolkit build、mode、socket/PTY 局部重驗已通過，但原完整 Windows 回歸 196 PASS/14 SKIP/53 FAIL 仍待重新整體驗證。W1 尚未結案，詳見 NOTE。
 - [ ] W2 完整 Windows AMD64 回歸與原生三類 Tunnel 產物（full、runtime、runtime-cloudflared）及 Toolkit MCP 相容性；保留具名 SKIP 及未支援項，核對候選版本、SHA、SBOM。
 - [ ] W3 隔離的安裝、設定遷移、服務生命週期、升降版與復原驗收；現行正式 WinSW/Terminal Toolkit 連線不得受影響，無安全隔離條件即 DEFERRED。
 - [ ] W4 Windows AMD64 階段驗收證據、缺口與最終 Git 收尾。macOS／Windows ARM64、遠端 CI、獨立正式 signer/trust、Hosted Control Plane 與正式發行仍各自待驗、另行核准。Production NO-GO。
