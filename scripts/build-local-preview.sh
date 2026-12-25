@@ -10,7 +10,7 @@ test -z "$(git status --porcelain --untracked-files=normal)" || { echo "Clean ch
 out=$(realpath -m "$2")
 case "$out/" in "$root/"*) echo "Output must be outside checkout" >&2; exit 1;; esac
 test ! -e "$out" || { echo "Output already exists" >&2; exit 1; }
-tree=$(git rev-parse 'HEAD^{tree}')
+tree=$(git show -s --format=%T "$source")
 parent=$(dirname "$out")
 mkdir -p "$parent"
 tmp=$(mktemp -d "$parent/.preview.XXXXXXXX")

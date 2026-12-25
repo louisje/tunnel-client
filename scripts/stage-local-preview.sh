@@ -9,8 +9,8 @@ artifact=$(realpath "$1")
 out=$(realpath -m "$3")
 case "$out/" in "$root/"*) echo "Output must be outside checkout" >&2; exit 1;; esac
 test ! -e "$out" || { echo "Output already exists" >&2; exit 1; }
-test "$(git -C "$root" rev-parse "$source^{commit}")" = "$source"
-tree=$(git -C "$root" rev-parse "$source^{tree}")
+test "$(git -C "$root" show -s --format=%H "$source")" = "$source"
+tree=$(git -C "$root" show -s --format=%T "$source")
 parent=$(dirname "$out")
 mkdir -p "$parent"
 tmp=$(mktemp -d "$parent/.preview-stage.XXXXXXXX")

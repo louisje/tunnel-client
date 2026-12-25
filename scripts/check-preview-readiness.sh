@@ -5,8 +5,8 @@ test "$#" = 2 || { echo "Usage: $0 ARTIFACT_DIR FULL_COMMIT" >&2; exit 2; }
 root=$(git rev-parse --show-toplevel)
 source=$2
 [[ "$source" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid source SHA" >&2; exit 2; }
-test "$(git -C "$root" rev-parse "$source^{commit}")" = "$source"
-tree=$(git -C "$root" rev-parse "$source^{tree}")
+test "$(git -C "$root" show -s --format=%H "$source")" = "$source"
+tree=$(git -C "$root" show -s --format=%T "$source")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git -C "$root" archive "$source" -- go.mod go.sum scripts/preview-version | tar -xf - -C "$tmp"
