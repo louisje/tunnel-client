@@ -6,6 +6,12 @@
 
 ### Windows AMD64 / MSYS2 原生驗收（W1，2026-12-25）
 
+- 23:59（Louis 明確決策）：macOS、Windows ARM64、正式遠端 CI 皆僅後續待辦，USER_DEFERRED（未驗收，非 PASS），不阻擋 Production 判定或本輪結案；macOS 待實機、Windows ARM64/正式 CI 待 GitHub 配額回復。此決策僅豁免三項前置門檻，未授權跳過目前 Windows AMD64 Job Object／W1–W4、獨立簽署、Hosted Control Plane 等其他門檻，也不等於現在已 Production GO。
+
+- 23:57（Louis 修訂）：macOS 驗收保留獨立待辦、正式 CI 待 GitHub 配額恢復才執行。官方 GitHub hosted runner 文件確認 `windows-11-arm`/`windows-11-vs2026-arm` 原生 ARM64，公開/私人 repo 均列出，私人 repository 耗用 included compute（[GitHub Docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)）。Windows ARM64 因此保留配額恢復後的 GitHub runner 待驗；先確認 project/runner availability、ARM64 Go/Node/binary identity、native tests，不等同當前已驗。三項仍 USER_DEFERRED 本輪不阻礙結案，非 PASS、不觸發 CI；signer/trust/Hosted Control Plane 仍獨立待驗。
+
+- 23:54（Louis 決策）：本輪明確跳過 macOS、Windows ARM64、正式遠端 CI 驗收，標記 USER_DEFERRED，不視為通過、不再作為當前結案前置門檻，不觸發正式 CI。Windows AMD64 W1–W4、正式 signer/trust 與 Hosted Control Plane 仍各自依路線推進；正式發行／部署仍需各自驗收或核准。Outland 的 CI 路線不受此 Toolkit/Tunnel 決策變更。
+
 - 22:43：第三輪 Windows AMD64 完整 Go 回歸 `go test -p 1 ./... -count=1` execution `ca2303cb-467b-4b20-8634-ac4faf9dcc00` exit 0，77 個回報 package：64 有測試 OK、13 無測試檔、0 FAIL；無逐項 skip 計數，不能推論零 skip。依序排程 package，不延長原測試 deadline、不改既有 skip，E2E 132.633s、cloudflared/runtime 2.535s、cmd/client 9.044s；原兩輪失敗證據保留。完整 evidence `/tmp/w1-tunnel-serial.2sCBjM` 六檔 SHA checks PASS；manifest SHA256 `dcba87748d3c7860c63dfa63efd6a885fbc2cbf0580c9f76d5dc031880caa691`。Tunnel W1 原生完整回歸 PASS_LOCAL，Toolkit 完整回歸、Windows 三 flavor 候選及 W2/W3/W4、外部 CI/正式部署仍待，Production NO-GO。
 
 - 22:33：第二輪 `go test ./... -count=1` execution `c6246a74-3912-417a-b702-7b7883f2bc5a` exit 1，僅 E2E legacy discovery reconnect（2 subcases，新增 reserved mode metadata 未更新原 exact expected）及 cloudflared runtime readiness（3s ready timeout；全套併發資源壓力尚為假說）兩個 package 失敗；其他回報套件均 OK，原 cmd/client/Bridge 及 RealFx 先前失敗已無 FAIL。完整證據 `/tmp/w1-tunnel-full-retry.6UTdEa` SHA verified，E2E 265.147s，無原 10m timeout。修正下游 expected JSON（只加 serialized mode，原 RPC/reconnect/child identity assertions 不變）、將 cloudflared child log 附於 Start 失敗；legacy reconnect 及完整 cloudflared/runtime package 重驗均 exit 0（1.693s/3.475s），`/tmp/w1-tunnel-reconnect-cloud.Qm9EdS` SHA verified。第三輪全套 `go test -p 1 ./... -count=1` 依序執行 package、原單測期限與 skip 不變，execution `ca2303cb-467b-4b20-8634-ac4faf9dcc00` 進行中，查同 ID 不重跑。Production NO-GO。

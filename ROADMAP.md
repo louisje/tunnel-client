@@ -15,7 +15,7 @@
 - [ ] W1 原生工具鏈、建置、跨平台 CLI/Runtime、搜尋與 VFS 專項，以及 Tunnel Windows build/回歸。Tunnel 原生 `go test -p 1 ./... -count=1` 完整回歸 exit 0（64 有測試 package OK／13 無測試檔／0 FAIL），Job Object 與 native compile PASS；保留原兩輪失敗證據。Toolkit build、mode、socket/PTY 局部重驗已通過，但原完整 Windows 回歸 196 PASS/14 SKIP/53 FAIL 仍待重新整體驗證。W1 尚未結案，詳見 NOTE。
 - [ ] W2 完整 Windows AMD64 回歸與原生三類 Tunnel 產物（full、runtime、runtime-cloudflared）及 Toolkit MCP 相容性；保留具名 SKIP 及未支援項，核對候選版本、SHA、SBOM。
 - [ ] W3 隔離的安裝、設定遷移、服務生命週期、升降版與復原驗收；現行正式 WinSW/Terminal Toolkit 連線不得受影響，無安全隔離條件即 DEFERRED。
-- [ ] W4 Windows AMD64 階段驗收證據、缺口與最終 Git 收尾。macOS／Windows ARM64、遠端 CI、獨立正式 signer/trust、Hosted Control Plane 與正式發行仍各自待驗、另行核准。Production NO-GO。
+- [ ] W4 Windows AMD64 階段驗收證據、缺口與最終 Git 收尾。Louis 2026-12-25 23:54–23:59 明確指定 macOS、Windows ARM64、正式遠端 CI 為 USER_DEFERRED 待辦（未驗收、非 PASS），不阻礙本輪結案或 Production 判定；其餘 Production 門檻維持。macOS 待適合實機；正式 CI／Windows ARM64 待 Louis 確認 GitHub Actions 配額恢復後再驗證，不提前觸發。GitHub 官方標準 hosted runners 已提供 `windows-11-arm`／`windows-11-vs2026-arm`（公開／私人 repo 均列出），待確認 repo runner 可用性、原生 Go/Node/產物架構及適用測試，不能以 x64 模擬宣稱 ARM64 PASS。https://docs.github.com/en/actions/reference/runners/github-hosted-runners獨立正式 signer/trust、Hosted Control Plane 與正式發行仍各自待驗、另行核准。Production NO-GO。
 
 ### P13 Productization（本機開發結案，PASS_LOCAL）
 
