@@ -299,10 +299,26 @@ func (t *stdioCommandTransport) stop(ctx context.Context) error {
 	}
 
 	if waitDone != nil {
+		// Match child retirement's graceful window, but keep stop bounded
+		// by the caller's deadline even if the child cannot be reaped.
+		timer := time.NewTimer(stdioChildStopGrace)
+		defer timer.Stop()
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
 		case <-waitDone:
+		case <-ctx.Done():
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			return ctx.Err()
+		case <-timer.C:
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			select {
+			case <-waitDone:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 	if recoveryDone != nil {

@@ -59,3 +59,50 @@ func forwardResponseDeadline(req *jsonrpc.Request, deadline time.Time, polledAt 
 	copied.Params = encodedParams
 	return &copied
 }
+
+const stdioForwardingModeMetaKey = "terminal-toolkit/stdioForwardingMode"
+
+// forwardStdioForwardingMode adds an observational hint from the selected
+// transport, not an authorization assertion. Replace the caller's reserved
+// key for STDIO, and remove it for other transports. Like the deadline helper,
+// preserve malformed or ambiguous metadata rather than rewrite the request.
+func forwardStdioForwardingMode(req *jsonrpc.Request, mode string) *jsonrpc.Request {
+	if req == nil || req.Method != "tools/call" || len(req.Params) == 0 {
+		return req
+	}
+	params, ok := decodeTraceObject(req.Params)
+	if !ok {
+		return req
+	}
+	meta := map[string]json.RawMessage{}
+	if raw, exists := params["_meta"]; exists {
+		meta, ok = decodeTraceObject(raw)
+		if !ok {
+			return req
+		}
+	}
+	if mode == "serialized" || mode == "multiplexed" {
+		hint, err := json.Marshal(mode)
+		if err != nil {
+			return req
+		}
+		meta[stdioForwardingModeMetaKey] = hint
+	} else {
+		if _, exists := meta[stdioForwardingModeMetaKey]; !exists {
+			return req
+		}
+		delete(meta, stdioForwardingModeMetaKey)
+	}
+	encodedMeta, err := json.Marshal(meta)
+	if err != nil {
+		return req
+	}
+	params["_meta"] = encodedMeta
+	encodedParams, err := json.Marshal(params)
+	if err != nil {
+		return req
+	}
+	copied := *req
+	copied.Params = encodedParams
+	return &copied
+}

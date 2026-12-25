@@ -162,7 +162,9 @@ func TestBridgeStopReapsLateChild(t *testing.T) {
 	}
 	require.NotNil(t, cmd.ProcessState)
 	require.True(t, cmd.ProcessState.Exited() || !cmd.ProcessState.Success())
-	require.ErrorIs(t, cmd.Process.Kill(), os.ErrProcessDone)
+	// ProcessState is assigned by Wait. Do not signal an already-reaped PID:
+	// the error for that operation differs on Windows.
+	require.Equal(t, cmd.Process.Pid, cmd.ProcessState.Pid())
 	snap := b.Snapshot()
 	require.False(t, snap.Running)
 	require.False(t, snap.Starting)
@@ -252,7 +254,8 @@ func TestBridgePortableInitializationCleanup(t *testing.T) {
 				t.Fatal("startup did not finish")
 			}
 			require.NotNil(t, cmd.ProcessState)
-			require.ErrorIs(t, cmd.Process.Kill(), os.ErrProcessDone)
+			require.True(t, cmd.ProcessState.Exited() || !cmd.ProcessState.Success())
+			require.Equal(t, cmd.Process.Pid, cmd.ProcessState.Pid())
 			snap := b.Snapshot()
 			require.False(t, snap.Starting)
 			require.False(t, snap.Running)

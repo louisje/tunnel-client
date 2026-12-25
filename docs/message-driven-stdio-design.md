@@ -101,7 +101,9 @@ M3 second checkpoint: previous joint and ordering regressions passed. Local cons
 
 ## M4 local integration checkpoint
 
-Select multiplexed STDIO explicitly using YAML `mcp.stdio_forwarding_mode: multiplexed`, environment `MCP_STDIO_FORWARDING_MODE=multiplexed`, or CLI `--mcp.stdio-forwarding-mode=multiplexed`. Precedence: CLI, environment, YAML, default serialized. No automatic fallback. HTTP/SSE/Harpoon forwarding unchanged.
+Select multiplexed STDIO explicitly using YAML `mcp.stdio_forwarding_mode: multiplexed`, environment `MCP_STDIO_FORWARDING_MODE=multiplexed`, or CLI `--mcp.stdio-forwarding-mode=multiplexed`. Precedence: CLI, environment, YAML, default serialized. No automatic fallback. HTTP/SSE/Harpoon transport selection unchanged.
+
+For compatible downstream Toolkit diagnostics, the selected STDIO wrapper supplies `terminal-toolkit/stdioForwardingMode` in `tools/call` `_meta` (`serialized` or `multiplexed`), preserving the existing response deadline and unrelated metadata. Non-STDIO routes remove this reserved key from well-formed metadata; malformed or ambiguous metadata is preserved rather than rewritten. Toolkit reports it per request in `systemInfo.mcp` with `modeSource: request-metadata`, or `unknown` / `unavailable` when absent. It is observational, not an authenticated transport assertion or authorization input. Direct callers may supply their own hint. The opt-in cross-project test `go test -tags terminal_toolkit_integration ./e2e -run '^TestHarnessStdioToBuiltTerminalToolkitSystemInfo$' -count=1` requires explicit absolute `TERMINAL_TOOLKIT_NODE` and `TERMINAL_TOOLKIT_ENTRY` and uses the local built Toolkit under isolated headless configuration; it is not deployment acceptance.
 
 The raw STDIO child is owned by the multiplexed factory; its reader starts at child startup and restarts with the physical generation. Existing ProtocolObservation receives generation-bound request tokens, matched responses, catalog invalidation and failure evidence. Tokens are reserved before physical write to avoid fast-response races; reader termination records pending observation failures before clearing the map.
 

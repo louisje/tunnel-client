@@ -4,6 +4,19 @@
 
 ## Planned
 
+### MCP forwarding mode observability（本機實作與串接驗收通過）
+
+- [x] 由 Tunnel Client 在既有 request metadata／deadline propagation 傳遞層，填入當前 STDIO router 實際生效的 `serialized` / `multiplexed` 模式（以命名空間隔離，非未生效的 YAML 值、不用環境變數）。Terminal Toolkit `systemInfo()` 從當前請求／連線 context 回報該模式；缺少上游 hint、非 STDIO 或未知值時回報 `unknown`，不得推測。`modeSource` 明確標示 request-metadata 或 unavailable；診斷 hint 不構成授權、認證或防偽保證。多路連線及共用 Server 不得互相污染；避免覆寫或延長既有 deadline，不記錄憑證或原始請求內容。
+- [x] Windows 本機驗收：Tunnel 真實 STDIO 選擇 default/serialized/multiplexed；Toolkit standard/CodeMode（direct/shared proxy）並行隔離、缺少／未知值及 deadline 單元；兩案實際串接 end-to-end 4/4 PASS（兩種模式 × standard/codemode）。
+- [ ] 其餘驗收：真實部署後的長短請求／重連、跨平台及完整 Windows 回歸；不重啟現行服務，未通過項維持 DEFERRED。
+
+### W Windows AMD64 / MSYS2 原生驗收（已啟動）
+
+- [ ] W1 原生工具鏈、建置、跨平台 CLI/Runtime、搜尋與 VFS 專項，以及 Tunnel Windows build/回歸。Toolkit build PASS，六檔組合 43 PASS/1 SKIP/0 FAIL；Tunnel compile-only、cmd/client 與 Job Object 專項 PASS。完整 Windows 回歸兩案 exit 1（Toolkit 196 PASS/14 SKIP/53 FAIL，Tunnel E2E 10m timeout、cloudflared/runtime 與 codexappserver）。按實際根因分組解決，保留原結果；未結案，進度見 NOTE。
+- [ ] W2 完整 Windows AMD64 回歸與原生三類 Tunnel 產物（full、runtime、runtime-cloudflared）及 Toolkit MCP 相容性；保留具名 SKIP 及未支援項，核對候選版本、SHA、SBOM。
+- [ ] W3 隔離的安裝、設定遷移、服務生命週期、升降版與復原驗收；現行正式 WinSW/Terminal Toolkit 連線不得受影響，無安全隔離條件即 DEFERRED。
+- [ ] W4 Windows AMD64 階段驗收證據、缺口與最終 Git 收尾。macOS／Windows ARM64、遠端 CI、獨立正式 signer/trust、Hosted Control Plane 與正式發行仍各自待驗、另行核准。Production NO-GO。
+
 ### P13 Productization（本機開發結案，PASS_LOCAL）
 
 - [x] P13.0–P13.7 Linux arm64 本機產品化開發及隔離驗收、封裝／鎖檔演練完成。2026-12-23 已審查、提交並推送 Terminal Toolkit `e68719a`（main）、Tunnel Client `a4ea7ad`（master），遠端 SHA 核對一致。完整結果、證據及限制見 [P13 本機驗收與交付門檻](docs/p13-local-acceptance.md)；原始缺口分析見 [P13.0](docs/p13-productization-gap-analysis.md)。

@@ -628,7 +628,14 @@ func TestDoctorReadsProfileFile(t *testing.T) {
 
 	require.NoError(t, err, stderr)
 	require.Contains(t, stdout, "profile file: "+path)
-	require.Contains(t, stdout, "NEXT   tunnel-client run --profile-file "+path)
+	require.Contains(t, stdout, "NEXT   tunnel-client run --profile-file "+nextPathArg(path))
+}
+
+func TestDoctorNextPathArgPOSIXQuoting(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "/tmp/profile.yaml", nextPathArg("/tmp/profile.yaml"))
+	require.Equal(t, `'C:\Users\Example\profile.yaml'`, nextPathArg(`C:\Users\Example\profile.yaml`))
+	require.Equal(t, "'/tmp/profile with spaces.yaml'", nextPathArg("/tmp/profile with spaces.yaml"))
 }
 
 func TestDoctorUIUsesConfiguredBasePathOnlyWhenEnabled(t *testing.T) {

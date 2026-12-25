@@ -212,8 +212,27 @@ func TestHarnessStdioInitializationGuardClassifiesRequestsIndependentlyOfChild(t
 func runStdioInitializationGuardScenario(t *testing.T, sendInitializedNotification, childRequiresInitialization bool, commands []mocktunnelservice.CommandResponse, wantMessages string, modes ...string) {
 	t.Helper()
 
-	messageLog := t.TempDir() + "/stdio-messages.log"
-	commandArgs := []string{"env", "MOCK_MCP_MESSAGE_LOG=" + messageLog}
+	logDir := t.TempDir()
+	messageLog := filepath.Join(logDir, "stdio-messages.log")
+	rawLog := filepath.Join(logDir, "raw.jsonl")
+	pidLog := filepath.Join(logDir, "pid")
+	commandArgs := []string{"env", "MOCK_MCP_MESSAGE_LOG=" + messageLog, "MOCK_MCP_RAW_MESSAGE_LOG=" + rawLog, "MOCK_MCP_PID_LOG=" + pidLog}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, path := range []string{pidLog, messageLog, rawLog} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Logf("synthetic fixture %s: %v", filepath.Base(path), err)
+				continue
+			}
+			if len(data) > 8192 {
+				data = data[:8192]
+			}
+			t.Logf("synthetic fixture %s: %q", filepath.Base(path), data)
+		}
+	})
 	if childRequiresInitialization {
 		commandArgs = append(commandArgs, "MOCK_MCP_REQUIRE_INITIALIZED=1")
 	}
@@ -687,6 +706,9 @@ func TestHarnessStdioRealFxModeSelection(t *testing.T) {
 				var request struct {
 					Method string `json:"method"`
 					ID     string `json:"id"`
+					Params struct {
+						Meta map[string]json.RawMessage `json:"_meta"`
+					} `json:"params"`
 				}
 				var envelope map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal([]byte(line), &envelope))
@@ -695,6 +717,13 @@ func TestHarnessStdioRealFxModeSelection(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal([]byte(line), &request))
 				calls++
+				wantMode := mode
+				if wantMode == "" {
+					wantMode = "serialized"
+				}
+				var gotMode string
+				require.NoError(t, json.Unmarshal(request.Params.Meta["terminal-toolkit/stdioForwardingMode"], &gotMode))
+				require.Equal(t, wantMode, gotMode)
 				if mode == "multiplexed" {
 					require.True(t, strings.HasPrefix(request.ID, "mux-"), request.ID)
 				} else {

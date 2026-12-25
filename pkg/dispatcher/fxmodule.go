@@ -201,6 +201,7 @@ func newProcessorChannelBindings(p processorChannelBindingsParams) (map[types.Ch
 		}
 
 		var transport mcpclient.ForwardingTransport
+		var stdioForwardingMode string
 		if binding.Transport != nil {
 			transport = mcpclient.NewForwardingTransport(binding.Transport)
 			// Stdio and Harpoon reuse a single underlying connection. Keep one
@@ -214,12 +215,14 @@ func newProcessorChannelBindings(p processorChannelBindingsParams) (map[types.Ch
 			// explicit operator opt-in so legacy stdio servers keep verbatim behavior.
 			if binding.TransportKind == runtimeconfig.MCPTransportStdio {
 				if binding.StdioForwardingMode == "multiplexed" {
+					stdioForwardingMode = "multiplexed"
 					var err error
 					transport, err = mcpclient.NewMultiplexedStdioForwardingTransport(binding.Transport, binding.MaxConcurrentRequests, binding.StdioSendInitializedNotification)
 					if err != nil {
 						return nil, err
 					}
 				} else {
+					stdioForwardingMode = "serialized"
 					transport = mcpclient.NewStdioForwardingTransportWithOptions(transport, mcpclient.StdioForwardingOptions{
 						SendInitializedNotification: binding.StdioSendInitializedNotification,
 					})
@@ -234,6 +237,7 @@ func newProcessorChannelBindings(p processorChannelBindingsParams) (map[types.Ch
 		out[canonical] = dispatcherinternal.ChannelBinding{
 			Transport:                  transport,
 			TransportKind:              binding.TransportKind,
+			StdioForwardingMode:        stdioForwardingMode,
 			Priority:                   binding.Priority,
 			Routable:                   binding.Routable,
 			SupportsMCP:                binding.SupportsMCP,
