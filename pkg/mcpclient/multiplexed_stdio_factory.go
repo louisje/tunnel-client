@@ -14,12 +14,14 @@ import (
 var errUnverifiedCancellationIdentity = errors.New("external cancellation requires verified target incarnation")
 
 type multiplexedStdioFactory struct {
-	mu      sync.Mutex
-	child   *stdioCommandTransport
-	manager multiplexedGenerationManager
-	life    context.Context
-	limit   int
-	closed  bool
+	mu          sync.Mutex
+	child       *stdioCommandTransport
+	manager     multiplexedGenerationManager
+	life        context.Context
+	cancel      context.CancelFunc
+	limit       int
+	closed      bool
+	cleanupDone chan struct{}
 }
 
 func newMultiplexedStdioFactory(life context.Context, child *stdioCommandTransport, limit int) (*multiplexedStdioFactory, error) {
@@ -127,9 +129,40 @@ func (f *multiplexedStdioFactory) ConnectCancellationNotification(ctx context.Co
 	// No trusted target incarnation is available in the hosted protocol.
 	return nil, errUnverifiedCancellationIdentity
 }
+func (f *multiplexedStdioFactory) closeAfterChildStopped(waitDone, recoveryDone <-chan struct{}) <-chan struct{} {
+	f.mu.Lock()
+	if f.cleanupDone != nil {
+		done := f.cleanupDone
+		f.mu.Unlock()
+		return done
+	}
+	done := make(chan struct{})
+	f.cleanupDone = done
+	cancel := f.cancel
+	f.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		if waitDone != nil {
+			<-waitDone
+		}
+		if recoveryDone != nil {
+			<-recoveryDone
+		}
+		if cancel != nil {
+			cancel()
+		}
+		f.Close()
+	}()
+	return done
+}
+
 func (f *multiplexedStdioFactory) Close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.closed {
+		return
+	}
 	f.closed = true
 	f.manager.Close()
 }
@@ -151,6 +184,7 @@ func NewMultiplexedStdioForwardingTransport(transport mcp.Transport, limit int, 
 		cancel()
 		return nil, err
 	}
+	f.cancel = cancel
 	f.manager.shimInitialized = shim
 	child.mu.Lock()
 	child.onChildStarted = func(generation uint64, pid int) {
@@ -163,13 +197,37 @@ func NewMultiplexedStdioForwardingTransport(transport mcp.Transport, limit int, 
 	}
 	child.mu.Unlock()
 	child.lifecycle.Append(fx.Hook{OnStart: func(ctx context.Context) error {
-		err := f.ensureRouter(ctx)
-		if err != nil {
-			cancel()
-			f.Close()
+		if err := f.ensureRouter(ctx); err != nil {
+			// The owner hook must stop the child before canceling the router:
+			// cancellation closes the physical reader synchronously on Windows.
+			stopErr := child.stop(ctx)
+			if stopErr == nil {
+				cancel()
+				f.Close()
+			} else {
+				child.mu.Lock()
+				waitDone, recoveryDone := child.waitDone, child.recoveryDone
+				child.mu.Unlock()
+				f.closeAfterChildStopped(waitDone, recoveryDone)
+			}
+			return errors.Join(err, stopErr)
 		}
-		return err
-	}, OnStop: func(context.Context) error { cancel(); f.Close(); return nil }})
+		return nil
+	}, OnStop: func(ctx context.Context) error {
+		// Fx stops hooks in reverse registration order, so this mux hook runs
+		// before the child hook registered by Transport. Stop the owner first;
+		// only then cancel and close the physical MCP connection.
+		if err := child.stop(ctx); err != nil {
+			child.mu.Lock()
+			waitDone, recoveryDone := child.waitDone, child.recoveryDone
+			child.mu.Unlock()
+			f.closeAfterChildStopped(waitDone, recoveryDone)
+			return err
+		}
+		cancel()
+		f.Close()
+		return nil
+	}})
 	return f, nil
 }
 

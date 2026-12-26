@@ -7,7 +7,8 @@
 ### Personal Production (Louis approved 2026-12-26 19:20)
 - [x] PP-1a native STDIO child credential isolation and Windows/MSYS2 targeted and two-package regression; actual service deployment and Outland migration pending.
 - [ ] PP-1 least-privilege service identity and private profile credential provisioning/rotation; dependency/advisory review.
-- [ ] PP-2 representative real long/short parallel MCP, reconnect, deadline/cancel/context isolation; investigate intermittent Windows Multiplexer lifecycle pipe-close hang, do not mark fixed based on successful rerun.
+- [x] PP-2a scoped Windows direct-child pipe shutdown/recovery ordering, tracked cleanup and final pkg/mcpclient regression (not deployed).
+- [ ] PP-2b representative real long/short parallel MCP, reconnect, deadline/cancel/context isolation, applicable service lifecycle; Windows Job Object production tree containment / descendant-held stdin and stdout/stderr are OPEN, not verified by PP-2a.
 - [ ] PP-3 pinned source/lock/artifact, isolated install/upgrade/rollback and practical diagnosis; Personal Production acceptance is closure. Public Release/signing/unused Hosted Control Plane and deferred platforms/remote CI optional, not PASS.
 
 ### S — Release signing and trust

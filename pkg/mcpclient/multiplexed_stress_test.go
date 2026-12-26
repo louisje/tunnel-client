@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -326,7 +327,7 @@ func TestMultiplexedStressOwnerCancellationPrecedence(t *testing.T) {
 
 // Observe the physical read boundary without inspecting SDK private fields.
 type stressObservedPipe struct {
-	*os.File
+	reader     io.ReadCloser
 	entered    chan struct{}
 	returned   chan error
 	firstBytes int
@@ -338,10 +339,10 @@ func (p *stressObservedPipe) Read(b []byte) (int, error) {
 	var n int
 	var e error
 	if p.firstBytes > 0 {
-		n, e = io.ReadFull(p.File, b[:min(len(b), p.firstBytes)])
+		n, e = io.ReadFull(p.reader, b[:min(len(b), p.firstBytes)])
 		p.firstBytes -= n
 	} else {
-		n, e = p.File.Read(b)
+		n, e = p.reader.Read(b)
 	}
 	if p.readSizes != nil {
 		p.readSizes <- n
@@ -349,6 +350,19 @@ func (p *stressObservedPipe) Read(b []byte) (int, error) {
 	p.returned <- e
 	return n, e
 }
+func (p *stressObservedPipe) Close() error { return p.reader.Close() }
+
+func newStressObservedPipeTransport(t *testing.T) (io.ReadCloser, io.WriteCloser) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		reader, writer := net.Pipe()
+		return reader, writer
+	}
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	return reader, writer
+}
+
 func TestMultiplexedStressSDKPipeReclamation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -357,11 +371,10 @@ func TestMultiplexedStressSDKPipeReclamation(t *testing.T) {
 	var old *multiplexedRouter
 	var previous *stressObservedPipe
 	for gen := uint64(1); gen <= 8; gen++ {
-		rd, wr, e := os.Pipe()
-		require.NoError(t, e)
+		rd, wr := newStressObservedPipeTransport(t)
 		defer wr.Close()
 		defer rd.Close()
-		p := &stressObservedPipe{File: rd, entered: make(chan struct{}, 8), returned: make(chan error, 8)}
+		p := &stressObservedPipe{reader: rd, entered: make(chan struct{}, 8), returned: make(chan error, 8)}
 		conn, e := (&mcp.IOTransport{Reader: &multiplexedFrameReader{reader: p, limit: 1024}, Writer: frameDiscardWriter{}}).Connect(ctx)
 		require.NoError(t, e)
 		require.NoError(t, m.replace(ctx, gen, conn, 4))
@@ -384,7 +397,7 @@ func TestMultiplexedStressSDKPipeReclamation(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 		// Decoder receives a partial frame, then blocks in its next physical read.
-		_, e = wr.WriteString(`{"jsonrpc":"2.0","method":"notifications/terminal-toolkit/test"`)
+		_, e = io.WriteString(wr, `{"jsonrpc":"2.0","method":"notifications/terminal-toolkit/test"`)
 		require.NoError(t, e)
 		select {
 		case e := <-p.returned:
@@ -441,12 +454,11 @@ func TestMultiplexedStressSDKReadAheadFencing(t *testing.T) {
 	defer cancel()
 	m := &multiplexedGenerationManager{budget: newMultiplexedMemoryBudget(1024)}
 	defer m.Close()
-	rd, wr, e := os.Pipe()
-	require.NoError(t, e)
+	rd, wr := newStressObservedPipeTransport(t)
 	defer wr.Close()
 	defer rd.Close()
 	n := `{"jsonrpc":"2.0","method":"notifications/terminal-toolkit/test"}`
-	p := &stressObservedPipe{firstBytes: 2 * (len(n) + 1), readSizes: make(chan int, 8), File: rd, entered: make(chan struct{}, 8), returned: make(chan error, 8)}
+	p := &stressObservedPipe{firstBytes: 2 * (len(n) + 1), readSizes: make(chan int, 8), reader: rd, entered: make(chan struct{}, 8), returned: make(chan error, 8)}
 	c, e := (&mcp.IOTransport{Reader: &multiplexedFrameReader{reader: p, limit: 1024}, Writer: frameDiscardWriter{}}).Connect(ctx)
 	require.NoError(t, e)
 	require.NoError(t, m.replace(ctx, 1, c, 4))
@@ -456,7 +468,7 @@ func TestMultiplexedStressSDKReadAheadFencing(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	_, e = wr.WriteString(n + "\n" + n + "\n")
+	_, e = io.WriteString(wr, n+"\n"+n+"\n")
 	require.NoError(t, e)
 	for remaining := 2 * (len(n) + 1); remaining > 0; {
 		select {
@@ -645,7 +657,7 @@ func TestMultiplexedStressConcurrentAllocation(t *testing.T) {
 	require.NoError(t, e)
 	defer wr.Close()
 	defer rd.Close()
-	p := &stressObservedPipe{File: rd, entered: make(chan struct{}, 32), returned: make(chan error, 32)}
+	p := &stressObservedPipe{reader: rd, entered: make(chan struct{}, 32), returned: make(chan error, 32)}
 	sdk, e := (&mcp.IOTransport{Reader: &multiplexedFrameReader{reader: p, limit: 2 << 20}, Writer: frameDiscardWriter{}}).Connect(ctx)
 	require.NoError(t, e)
 	require.NoError(t, m.replace(ctx, 2, sdk, 4))

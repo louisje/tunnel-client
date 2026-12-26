@@ -308,6 +308,14 @@ func (t *stdioCommandTransport) stop(ctx context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
+	if recoveryDone != nil {
+		select {
+		case <-recoveryDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if cmd == nil || !started {
 		return nil
 	}
@@ -318,16 +326,13 @@ func (t *stdioCommandTransport) stop(ctx context.Context) error {
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	if stdout != nil {
-		_ = stdout.Close()
-	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 	}
 
 	if waitDone != nil {
-		// Match child retirement's graceful window, but keep stop bounded
-		// by the caller's deadline even if the child cannot be reaped.
+		// Keep the read side open while the child exits. On Windows, closing
+		// StdoutPipe while its reader is blocked can wait for that same read.
 		timer := time.NewTimer(stdioChildStopGrace)
 		defer timer.Stop()
 		select {
@@ -354,6 +359,9 @@ func (t *stdioCommandTransport) stop(ctx context.Context) error {
 			return ctx.Err()
 		case <-recoveryDone:
 		}
+	}
+	if stdout != nil {
+		_ = stdout.Close()
 	}
 	return nil
 }
@@ -397,44 +405,40 @@ func (t *stdioCommandTransport) childLost(generation uint64, reason string, caus
 	signalForwarded := t.signalForwarded
 	cmd, stdin, stdout, waitDone := t.cmd, t.stdin, t.stdout, t.waitDone
 	observationGeneration := t.observationGeneration
-	var recoveryCtx context.Context
-	var recoveryDone chan struct{}
-	if !signalForwarded && policy != runtimeconfig.StdioFailurePolicyExit {
-		var cancel context.CancelFunc
-		recoveryCtx, cancel = context.WithCancel(context.Background())
-		t.recoveryCancel = cancel
-		recoveryDone = make(chan struct{})
-		t.recoveryDone = recoveryDone
-	}
+	recoveryCtx, recoveryCancel := context.WithCancel(context.Background())
+	recoveryDone := make(chan struct{})
+	t.recoveryCancel = recoveryCancel
+	t.recoveryDone = recoveryDone
 	t.mu.Unlock()
 
-	// Close old pipes before invalidating the shared SDK connection so a
-	// request that already obtained it cannot keep writing to the lost child.
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if stdout != nil {
-		_ = stdout.Close()
-	}
 	if t.observation != nil {
 		t.observation.childClosed(observationGeneration, observationReason)
 	}
-	if muxCallback != nil {
-		muxCallback(generation)
-	} else if callback != nil {
-		callback()
+	if !signalForwarded && policy != runtimeconfig.StdioFailurePolicyExit {
+		t.logWarn(context.Background(), "stdio MCP command failed; restarting child", slog.String("reason", reason))
 	}
-	if signalForwarded || policy == runtimeconfig.StdioFailurePolicyExit {
-		t.requestShutdown(reason, cause)
-		return
-	}
-	t.logWarn(context.Background(), "stdio MCP command failed; restarting child", slog.String("reason", reason))
-	go t.restartChild(recoveryCtx, recoveryDone, cmd, stdin, stdout, waitDone, delay)
+
+	// Pipe failure callbacks may run on the mux reader or writer goroutine.
+	// Retire the owned child first in a managed recovery goroutine so neither
+	// stdout.Close nor router.Close can synchronously wait on that same reader.
+	go func() {
+		defer close(recoveryDone)
+		defer recoveryCancel()
+		t.retireChild(recoveryCtx, cmd, stdin, stdout, waitDone)
+		if muxCallback != nil {
+			muxCallback(generation)
+		} else if callback != nil {
+			callback()
+		}
+		if signalForwarded || policy == runtimeconfig.StdioFailurePolicyExit {
+			t.requestShutdown(reason, cause)
+			return
+		}
+		t.restartChild(recoveryCtx, recoveryDone, delay)
+	}()
 }
 
-func (t *stdioCommandTransport) restartChild(ctx context.Context, done chan struct{}, oldCmd *exec.Cmd, oldStdin io.WriteCloser, oldStdout io.ReadCloser, oldWaitDone chan struct{}, delay time.Duration) {
-	defer close(done)
-	t.retireChild(ctx, oldCmd, oldStdin, oldStdout, oldWaitDone)
+func (t *stdioCommandTransport) restartChild(ctx context.Context, recoveryDone chan struct{}, delay time.Duration) {
 	for {
 		timer := time.NewTimer(delay)
 		select {
@@ -473,10 +477,22 @@ func (t *stdioCommandTransport) restartChild(ctx context.Context, done chan stru
 				onChildStarted := t.onChildStarted
 				t.mu.Unlock()
 				t.logInfo(context.Background(), "stdio MCP command restarted")
+				go t.waitForExit(cmd, waitDone, generation)
 				if onChildStarted != nil {
 					onChildStarted(generation, cmd.Process.Pid)
 				}
-				go t.waitForExit(cmd, waitDone, generation)
+				t.mu.Lock()
+				stopping := t.stopping || ctx.Err() != nil
+				if !stopping && t.recoveryDone == recoveryDone {
+					t.recoveryCancel = nil
+					t.recoveryDone = nil
+				}
+				t.mu.Unlock()
+				if stopping {
+					_ = stdin.Close()
+					_ = cmd.Process.Kill()
+					<-waitDone
+				}
 				return
 			}
 			t.mu.Unlock()
@@ -500,10 +516,10 @@ func (t *stdioCommandTransport) retireChild(ctx context.Context, cmd *exec.Cmd, 
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	if stdout != nil {
-		_ = stdout.Close()
-	}
 	if cmd == nil || cmd.Process == nil || waitDone == nil {
+		if stdout != nil {
+			_ = stdout.Close()
+		}
 		return
 	}
 	_ = cmd.Process.Signal(syscall.SIGTERM)
@@ -511,12 +527,16 @@ func (t *stdioCommandTransport) retireChild(ctx context.Context, cmd *exec.Cmd, 
 	defer timer.Stop()
 	select {
 	case <-waitDone:
-		return
 	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		<-waitDone
 	case <-timer.C:
+		_ = cmd.Process.Kill()
+		<-waitDone
 	}
-	_ = cmd.Process.Kill()
-	<-waitDone
+	if stdout != nil {
+		_ = stdout.Close()
+	}
 }
 
 func (t *stdioCommandTransport) requestShutdown(reason string, cause error) {
