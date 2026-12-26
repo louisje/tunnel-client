@@ -4,6 +4,8 @@
 
 ## In Progress
 
+- 2026-12-26 11:56：Louis 不希望另外保存／管理簽署私鑰，採 GitHub OIDC/Sigstore keyless＋GitHub 發行前人工核准作目前設計，不建立私鑰/KMS/硬體 key。獨立離線 Ed25519 release approval 列可選後續待辦、非 PASS；人工核准並不等同獨立 cryptographic root。已確認兩 repo public 及 immutable IDs，S1 fixture-only policy/subject binding、S2 keyless provenance and release environment verification 接續；API 身分／可信 public root 由 GitHub 管理，不由 artifact 自授。正式 CI/環境/發行與實機部署尚未核准或驗收，Production NO-GO。詳見 [Release signing and trust policy](docs/release-signing-trust-design.md)。
+
 - 2026-12-26 10:47：Louis 核准接續正式簽署及信任設計。S0 盤點完成，建置來源證明（GitHub OIDC attestation）與獨立正式發行批准分離，重用現有 Tunnel authority/rotation/rollback verifier、Toolkit manifest/runner integrity，不重造簽章協定。現 Tunnel provenance verifier hard-coded upstream openai/tunnel-client，使用者 fork identity 必須獨立批准與 pin；Toolkit 欠 release publisher policy/sidecar gate。詳見 [Release signing and trust policy](docs/release-signing-trust-design.md)。S1 fixture policy binding、S2 CI provenance、S3 獨立正式 trust root custody/rotation/recovery、S4 trusted install/rollback、S5 Hosted CP/deployment。S0 code-read only，未跑新 synthetic tests，不產生正式金鑰或觸發 CI；等待 Louis 選擇正式信任模型。Production NO-GO。
 
 ### Windows AMD64 / MSYS2 原生驗收（W1，2026-12-25）

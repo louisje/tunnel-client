@@ -1,5 +1,18 @@
 # Release signing and trust policy (S0/S1 design)
 
+## Active design decision — no additional owner-managed signing key (2026-12-26 11:56)
+
+Louis explicitly does not want to preserve/manage a separate key. Current design therefore prioritizes GitHub OIDC/Sigstore keyless artifact attestation and GitHub release-environment/manual approval. No additional private signing key, KMS account or hardware token is required of the owner. Independent offline Ed25519 release approval remains an optional future alternative, not PASS and not part of the current implementation. This decision does not itself authorize a formal release or accept every production gate.
+
+Read-only repository metadata confirmed public repos: `louisje/tunnel-client` repository ID `1429428560`, branch master; `louisje/terminal-toolkit` repository ID `1144785498`, branch main. Preserve upstream `openai/tunnel-client` identity as a separate policy; never accept fork/upstream interchangeably. Require exact repository ID/name, signer workflow and digest, source ref/commit, expected issuer and complete immutable artifact digest set; only consume a verified attestation result, never caller/sidecar JSON as evidence. For offline checks obtain authentic GitHub/Sigstore public trust material and bundle through a trusted channel, verify repository ID from signed evidence, define update/expiry policy. This public trust material does not require Louis to manage a private key.
+
+Use protected release environment/manual owner approval before publishing, appropriate repository permissions and narrowly scoped workflow privileges. Public repos support required reviewers; verify the actual settings and policy in permitted CI after quota reset. Single-owner approval and GitHub administrative bypass risk remain within GitHub trust, not independent cryptographic authority. No claim of an independently signed release; genuine release checks and authorized deployment remain separate. No actual repository settings or workflow changed.
+
+Official references: [GitHub artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations), [offline verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline), [deployment environment protection](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+
+S1 priority: isolated fixture-only identity/subject binding, secure verifier boundary, malformed/duplicate/unknown repo ID/digest negatives, pre-extraction/install fail-closed semantics. S2 GitHub keyless provenance and manually approved release delivery, non-publishing CI only after quota confirmation and authorization. S3 independent personal signer/key ceremony OPTIONAL_DEFERRED (not PASS). S4 actual verified upgrade/rollback and S5 Hosted Control Plane/deployment remain independent. Production NO-GO.
+
+
 Status: design only, 2026-12-26. Windows AMD64 W1–W4 scoped local acceptance is complete; this does not establish publisher trust. Production remains NO-GO. No official key, credential, signed release, published artifact, hosted endpoint or remote workflow was created or activated.
 
 ## Threat model and separation of roles
@@ -18,7 +31,7 @@ Status: design only, 2026-12-26. Windows AMD64 W1–W4 scoped local acceptance i
 
 The existing fake-gh and synthetic Ed25519 tests are mechanism evidence only. An offline authority signature can be verified using a separately provisioned trusted root and all required evidence. GitHub attestation verification depends on the actual trust material/verifier capabilities; absent validated offline bundle/certificate/trust material, do not claim offline GitHub identity verified.
 
-## Proposed architecture (pending Louis's selection)
+## Initial architecture (historical option; superseded by active keyless design above)
 
 Recommendation: GitHub OIDC attestation for build identity + separate owner-controlled offline Ed25519 approval authority. Pin `louisje/tunnel-client` and `louisje/terminal-toolkit` only if explicitly approved, preserve upstream policy as distinct. Use protected workflows, exact repo/ref/commit/artifact scope. Verify approval binds the same immutable subjects and evidence digest; do not accept public key/verification policy sourced from the candidate itself. No new signature format until existing authority contracts are audited for this role.
 

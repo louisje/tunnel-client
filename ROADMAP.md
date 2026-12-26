@@ -5,10 +5,10 @@
 ## Planned
 
 ### S — Release signing and trust
-- [x] S0 盤點／雙層信任設計草案：[Release signing and trust policy](docs/release-signing-trust-design.md)；正式 identity/owner custody 待批准。
+- [x] S0 盤點完成；依 Louis 最新要求採 GitHub OIDC keyless＋人工核准，不額外管理私鑰：[Release signing and trust policy](docs/release-signing-trust-design.md)。
 - [ ] S1 本機 synthetic fixture policy/schema、既有 verifier binding、拒絕錯 identity/digest/subject/unknown/revoked/replayed key；不修改正式預設。
 - [ ] S2 核准 fork provenance policy 與 Toolkit release-sidecar 安裝前驗證；正式 CI 待配額回復及核准。
-- [ ] S3 獨立正式 signer/root、pin distribution、rotation/revocation/recovery ceremony 需 Louis 授權。
+- [ ] S3（OPTIONAL_DEFERRED、非 PASS）獨立離線 release signer/root ceremony 暫不採用；目前只驗 GitHub keyless 信任材料及核准流程。
 - [ ] S4 可信 native 產物安裝、升降版／復原，S5 Hosted Control Plane、正式部署/Production gates。
 
 ### MCP forwarding mode observability（本機實作與串接驗收通過）
