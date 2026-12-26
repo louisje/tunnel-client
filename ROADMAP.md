@@ -4,6 +4,13 @@
 
 ## Planned
 
+### S — Release signing and trust
+- [x] S0 盤點／雙層信任設計草案：[Release signing and trust policy](docs/release-signing-trust-design.md)；正式 identity/owner custody 待批准。
+- [ ] S1 本機 synthetic fixture policy/schema、既有 verifier binding、拒絕錯 identity/digest/subject/unknown/revoked/replayed key；不修改正式預設。
+- [ ] S2 核准 fork provenance policy 與 Toolkit release-sidecar 安裝前驗證；正式 CI 待配額回復及核准。
+- [ ] S3 獨立正式 signer/root、pin distribution、rotation/revocation/recovery ceremony 需 Louis 授權。
+- [ ] S4 可信 native 產物安裝、升降版／復原，S5 Hosted Control Plane、正式部署/Production gates。
+
 ### MCP forwarding mode observability（本機實作與串接驗收通過）
 
 - [x] 由 Tunnel Client 在既有 request metadata／deadline propagation 傳遞層，填入當前 STDIO router 實際生效的 `serialized` / `multiplexed` 模式（以命名空間隔離，非未生效的 YAML 值、不用環境變數）。Terminal Toolkit `systemInfo()` 從當前請求／連線 context 回報該模式；缺少上游 hint、非 STDIO 或未知值時回報 `unknown`，不得推測。`modeSource` 明確標示 request-metadata 或 unavailable；診斷 hint 不構成授權、認證或防偽保證。多路連線及共用 Server 不得互相污染；避免覆寫或延長既有 deadline，不記錄憑證或原始請求內容。
