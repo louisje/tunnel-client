@@ -79,6 +79,7 @@ func (p stdioTransportProvider) Build(params TransportBuildParams) (mcp.Transpor
 	}
 	if params.Config != nil {
 		commandConfig.StdioFailurePolicy = params.Config.StdioFailurePolicy
+		commandConfig.StdioParentCredentialEnvNames = append([]string(nil), params.Config.StdioParentCredentialEnvNames...)
 	}
 	child := p.commandFactory.transportForChannel(params.Binding.Channel)
 	transport, err := child.Transport(commandConfig)

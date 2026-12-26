@@ -31,29 +31,30 @@ type stdioCommandTransport struct {
 	observation           *ProtocolObservation
 	observationGeneration string
 
-	mu              sync.Mutex
-	commandArgs     []string
-	policy          runtimeconfig.StdioFailurePolicy
-	generation      uint64
-	childStartedAt  time.Time
-	restartDelay    time.Duration
-	active          bool
-	recovering      bool
-	recoveryCancel  context.CancelFunc
-	recoveryDone    chan struct{}
-	onChildLost     func()
-	muxOwner        *multiplexedStdioFactory
-	onMuxChildLost  func(uint64)
-	onChildStarted  func(uint64, int)
-	cmd             *exec.Cmd
-	stdin           io.WriteCloser
-	stdout          io.ReadCloser
-	transport       *mcp.IOTransport
-	waitDone        chan struct{}
-	signals         chan os.Signal
-	started         bool
-	stopping        bool
-	signalForwarded bool
+	mu                       sync.Mutex
+	commandArgs              []string
+	parentCredentialEnvNames []string
+	policy                   runtimeconfig.StdioFailurePolicy
+	generation               uint64
+	childStartedAt           time.Time
+	restartDelay             time.Duration
+	active                   bool
+	recovering               bool
+	recoveryCancel           context.CancelFunc
+	recoveryDone             chan struct{}
+	onChildLost              func()
+	muxOwner                 *multiplexedStdioFactory
+	onMuxChildLost           func(uint64)
+	onChildStarted           func(uint64, int)
+	cmd                      *exec.Cmd
+	stdin                    io.WriteCloser
+	stdout                   io.ReadCloser
+	transport                *mcp.IOTransport
+	waitDone                 chan struct{}
+	signals                  chan os.Signal
+	started                  bool
+	stopping                 bool
+	signalForwarded          bool
 
 	commandLabel string
 	shutdownOnce sync.Once
@@ -128,6 +129,7 @@ func (t *stdioCommandTransport) Transport(cfg *runtimeconfig.MCPConfig) (mcp.Tra
 	}
 
 	t.commandArgs = append([]string(nil), cfg.CommandArgs...)
+	t.parentCredentialEnvNames = append([]string(nil), cfg.StdioParentCredentialEnvNames...)
 	t.policy = cfg.StdioFailurePolicy
 	t.commandLabel = strings.TrimSpace(cfg.Command)
 	if t.commandLabel == "" {
@@ -207,6 +209,7 @@ func (t *stdioCommandTransport) prepareChild(generation uint64) (*exec.Cmd, io.W
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("mcpclient: resolve stdio command: %w", err)
 	}
+	cmd.Env = filteredStdioChildEnv(cmd.Environ(), t.parentCredentialEnvNames)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("mcpclient: stdio command stdin pipe: %w", err)
@@ -226,6 +229,30 @@ func (t *stdioCommandTransport) prepareChild(generation uint64) (*exec.Cmd, io.W
 		}},
 	}
 	return cmd, stdin, stdout, transport, nil
+}
+
+func filteredStdioChildEnv(parent []string, parentCredentialEnvNames []string) []string {
+	blocked := map[string]struct{}{
+		"CONTROL_PLANE_API_KEY": {},
+		"OPENAI_ADMIN_KEY":      {},
+	}
+	for _, name := range parentCredentialEnvNames {
+		if name != "" {
+			blocked[strings.ToUpper(name)] = struct{}{}
+		}
+	}
+	child := make([]string, 0, len(parent))
+	for _, entry := range parent {
+		// Preserve Windows pseudo-environment entries such as =C:=... .
+		name, _, hasValue := strings.Cut(entry, "=")
+		if hasValue {
+			if _, deny := blocked[strings.ToUpper(name)]; deny {
+				continue
+			}
+		}
+		child = append(child, entry)
+	}
+	return child
 }
 
 func (t *stdioCommandTransport) start(ctx context.Context) error {

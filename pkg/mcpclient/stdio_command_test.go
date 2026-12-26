@@ -3,6 +3,7 @@ package mcpclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -59,6 +60,98 @@ func (s *stubShutdowner) Shutdown(...fx.ShutdownOption) error {
 	default:
 	}
 	return nil
+}
+
+func TestFilteredStdioChildEnvPreservesNonCredentialAndWindowsPseudoEntries(t *testing.T) {
+	parent := []string{
+		"CONTROL_PLANE_API_KEY=fake-cp", "control_plane_api_key=fake-lower-cp",
+		"OPENAI_ADMIN_KEY=fake-admin", "openai_admin_key=fake-lower-admin",
+		"OPENAI_API_KEY=fake-openai", "openai_api_key=fake-lower-openai",
+		"TT_TEST_PARENT_KEY=fake-custom", "tt_test_parent_key=fake-lower-custom", "PATH=C:\\fixture\\bin", "HOME=C:\\fixture-home",
+		"PWD=C:\\fixture-cwd", "SYSTEMROOT=C:\\Windows", "XDG_CONFIG_HOME=C:\\fixture-xdg", "LANG=C.UTF-8", "DISPLAY=:0",
+		"MSYSTEM=UCRT64", "MSYS2_ROOT=C:\\msys64", "=C:=C:\\fixture-cwd",
+	}
+	original := append([]string(nil), parent...)
+	got := filteredStdioChildEnv(parent, []string{"OPENAI_API_KEY", "TT_TEST_PARENT_KEY"})
+	want := []string{
+		"PATH=C:\\fixture\\bin", "HOME=C:\\fixture-home", "PWD=C:\\fixture-cwd",
+		"SYSTEMROOT=C:\\Windows", "XDG_CONFIG_HOME=C:\\fixture-xdg", "LANG=C.UTF-8", "DISPLAY=:0",
+		"MSYSTEM=UCRT64", "MSYS2_ROOT=C:\\msys64", "=C:=C:\\fixture-cwd",
+	}
+	require.Equal(t, want, got)
+	unconsumed := filteredStdioChildEnv(parent, nil)
+	require.Contains(t, unconsumed, "OPENAI_API_KEY=fake-openai", "OPENAI_API_KEY remains available when the parent did not consume it")
+	require.Contains(t, unconsumed, "openai_api_key=fake-lower-openai", "unconsumed environment names remain available")
+	require.Contains(t, unconsumed, "TT_TEST_PARENT_KEY=fake-custom")
+	require.Contains(t, unconsumed, "tt_test_parent_key=fake-lower-custom")
+	require.NotContains(t, unconsumed, "CONTROL_PLANE_API_KEY=fake-cp")
+	require.NotContains(t, unconsumed, "OPENAI_ADMIN_KEY=fake-admin")
+	require.Equal(t, original, parent, "filter must not mutate the parent environment slice")
+}
+
+func TestStdioTransportProviderPassesParentCredentialNames(t *testing.T) {
+	lifecycle := &stubLifecycle{}
+	factory := newStdioCommandTransportFactory(slog.New(slog.NewTextHandler(io.Discard, nil)), lifecycle, &stubShutdowner{})
+	binding := runtimeconfig.MCPChannelBinding{CommandArgs: helperCommandArgs("exit")}
+	parentNames := []string{"CUSTOM_PARENT_CREDENTIAL"}
+	_, err := (stdioTransportProvider{commandFactory: factory}).Build(TransportBuildParams{
+		Config:  &runtimeconfig.MCPConfig{StdioParentCredentialEnvNames: parentNames},
+		Binding: binding,
+	})
+	require.NoError(t, err)
+	child := factory.transportForChannel(binding.Channel)
+	require.Equal(t, parentNames, child.parentCredentialEnvNames)
+	child.mu.Lock()
+	stdin, stdout := child.stdin, child.stdout
+	child.mu.Unlock()
+	_ = stdin.Close()
+	_ = stdout.Close()
+}
+
+func TestStdioCommandTransportFiltersParentCredentialsForInitialAndReplacementChildren(t *testing.T) {
+	// Fake values only. This test reads no actual credentials and the helper
+	// prints presence booleans, never environment values.
+	t.Setenv("CONTROL_PLANE_API_KEY", "fake-parent-cp")
+	t.Setenv("OPENAI_ADMIN_KEY", "fake-parent-admin")
+	t.Setenv("OPENAI_API_KEY", "fake-parent-openai")
+	t.Setenv("TT_TEST_PARENT_KEY", "fake-parent-custom")
+	t.Setenv("HOME", "fake-home")
+	t.Setenv("PWD", "fake-pwd")
+	t.Setenv("XDG_CONFIG_HOME", "fake-xdg")
+	t.Setenv("LANG", "fake-locale")
+	t.Setenv("DISPLAY", "fake-display")
+
+	transport := newStdioCommandTransport(slog.New(slog.NewTextHandler(io.Discard, nil)), &stubLifecycle{}, &stubShutdowner{})
+	transport.commandArgs = helperCommandArgs("env_probe")
+	transport.parentCredentialEnvNames = []string{"OPENAI_API_KEY", "TT_TEST_PARENT_KEY"}
+
+	for generation := uint64(1); generation <= 2; generation++ {
+		cmd, stdin, stdout, _, err := transport.prepareChild(generation)
+		require.NoError(t, err)
+		require.NoError(t, cmd.Start())
+		_ = stdin.Close()
+		output, readErr := io.ReadAll(stdout)
+		waitErr := cmd.Wait()
+		_ = stdout.Close()
+		require.NoError(t, readErr)
+		require.NoError(t, waitErr)
+		presence := make(map[string]string)
+		for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+			parts := strings.SplitN(line, "=", 2)
+			require.Len(t, parts, 2)
+			presence[parts[0]] = parts[1]
+		}
+		for _, name := range []string{"CONTROL_PLANE_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_API_KEY", "TT_TEST_PARENT_KEY"} {
+			require.Equal(t, "absent", presence[name], "child generation %d inherited %s", generation, name)
+		}
+		for _, name := range []string{"PATH", "HOME", "PWD", "XDG_CONFIG_HOME", "LANG", "DISPLAY"} {
+			require.Equal(t, "present", presence[name], "child generation %d lost %s", generation, name)
+		}
+	}
+	require.Equal(t, "fake-parent-cp", os.Getenv("CONTROL_PLANE_API_KEY"))
+	require.Equal(t, "fake-parent-admin", os.Getenv("OPENAI_ADMIN_KEY"))
+	require.Equal(t, "fake-parent-openai", os.Getenv("OPENAI_API_KEY"))
+	require.Equal(t, "fake-parent-custom", os.Getenv("TT_TEST_PARENT_KEY"))
 }
 
 func TestStdioCommandTransportRequiresCommand(t *testing.T) {
@@ -156,6 +249,170 @@ func TestStdioCommandTransportRequestsShutdownAfterExit(t *testing.T) {
 	require.Equal(t, "closed", observationDetails(observation).ChildState)
 
 	require.NoError(t, stop())
+}
+
+func writeMSYS2CredentialProbeScript(t *testing.T) (string, string) {
+	t.Helper()
+	root := strings.TrimSpace(os.Getenv("MSYS2_ROOT"))
+	if runtime.GOOS != "windows" || (os.Getenv("MSYSTEM") == "" && root == "") {
+		t.Skip("requires Windows MSYS2")
+	}
+	if root == "" || !filepath.IsAbs(root) {
+		t.Fatal("MSYS2_ROOT must identify the active Windows MSYS2 installation")
+	}
+	if _, err := os.Stat(filepath.Join(root, "usr", "bin", "bash.exe")); err != nil {
+		t.Fatalf("MSYS2 bash.exe is unavailable: %v", err)
+	}
+	tmpRoot := filepath.Join(root, "tmp")
+	if err := os.MkdirAll(tmpRoot, 0700); err != nil {
+		t.Fatalf("create isolated MSYS2 temp root: %v", err)
+	}
+	dir, err := os.MkdirTemp(tmpRoot, "tunnel-client-env-probe-")
+	if err != nil {
+		t.Fatalf("create isolated MSYS2 fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	script := filepath.Join(dir, "probe")
+	marker := filepath.Join(dir, "first-run")
+	relativeMarker, err := filepath.Rel(root, marker)
+	if err != nil {
+		t.Fatalf("make MSYS2 marker path: %v", err)
+	}
+	markerArg := "/" + filepath.ToSlash(relativeMarker)
+	contents := strings.Join([]string{
+		"#!/usr/bin/env bash",
+		"marker=\"$1\"",
+		"if [[ ! -e \"$marker\" ]]; then",
+		"  for name in CONTROL_PLANE_API_KEY OPENAI_ADMIN_KEY OPENAI_API_KEY TT_TEST_PARENT_KEY; do",
+		"    if [[ -v \"$name\" ]]; then exit 23; fi",
+		"  done",
+		"  for name in PATH HOME PWD MSYSTEM MSYS2_ROOT; do",
+		"    if [[ ! -v \"$name\" ]]; then exit 24; fi",
+		"  done",
+		"  echo initial-ok > \"$marker\"",
+		"  exit 0",
+		"fi",
+		"printf 'ready\\n'",
+		"for name in CONTROL_PLANE_API_KEY OPENAI_ADMIN_KEY OPENAI_API_KEY TT_TEST_PARENT_KEY PATH HOME PWD MSYSTEM MSYS2_ROOT; do",
+		"  if [[ -v \"$name\" ]]; then state=present; else state=absent; fi",
+		"  printf '%s=%s\\n' \"$name\" \"$state\"",
+		"done",
+		"while IFS= read -r line; do :; done",
+		"",
+	}, "\n")
+	if err := os.WriteFile(script, []byte(contents), 0600); err != nil {
+		t.Fatalf("write isolated MSYS2 probe: %v", err)
+	}
+	return script, markerArg
+}
+
+type synchronizedLogBuffer struct {
+	mu   sync.Mutex
+	data strings.Builder
+}
+
+func (b *synchronizedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.Write(p)
+}
+
+func (b *synchronizedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.String()
+}
+
+func TestStdioCommandTransportMSYS2FiltersParentCredentialsOnRestart(t *testing.T) {
+	root := strings.TrimSpace(os.Getenv("MSYS2_ROOT"))
+	if runtime.GOOS != "windows" || (os.Getenv("MSYSTEM") == "" && root == "") {
+		t.Skip("requires Windows MSYS2")
+	}
+	t.Setenv("CONTROL_PLANE_API_KEY", "fake-parent-cp")
+	t.Setenv("OPENAI_ADMIN_KEY", "fake-parent-admin")
+	t.Setenv("OPENAI_API_KEY", "fake-parent-openai")
+	t.Setenv("TT_TEST_PARENT_KEY", "fake-parent-custom")
+
+	lifecycle := &stubLifecycle{}
+	shutdowner := &stubShutdowner{ch: make(chan struct{}, 1)}
+	var logBuffer synchronizedLogBuffer
+	transport := newStdioCommandTransport(slog.New(slog.NewTextHandler(&logBuffer, nil)), lifecycle, shutdowner)
+	script, markerArg := writeMSYS2CredentialProbeScript(t)
+	base, err := transport.Transport(&config.MCPConfig{
+		CommandArgs:                   []string{script, markerArg},
+		StdioParentCredentialEnvNames: []string{"OPENAI_API_KEY", "TT_TEST_PARENT_KEY"},
+	})
+	require.NoError(t, err)
+	require.Same(t, transport, base)
+	transport.mu.Lock()
+	resolvedPath := transport.cmd.Path
+	transport.mu.Unlock()
+	require.Equal(t, filepath.Join(root, "usr", "bin", "bash.exe"), resolvedPath)
+
+	started := make(chan startedStdioChild, 2)
+	transport.onChildStarted = func(generation uint64, pid int) {
+		started <- startedStdioChild{generation: generation, pid: pid}
+	}
+	lost := make(chan struct {
+		generation uint64
+		err        error
+	}, 2)
+	transport.SetOnChildLost(func() {
+		_, connectErr := transport.Connect(context.Background())
+		lost <- struct {
+			generation uint64
+			err        error
+		}{generation: transport.Generation(), err: connectErr}
+	})
+	stop := startStdioCommand(t, lifecycle.hooks[0])
+	first := expectStartedStdioChild(t, started)
+	require.Equal(t, uint64(1), first.generation)
+	select {
+	case got := <-lost:
+		require.Equal(t, uint64(2), got.generation)
+		require.ErrorIs(t, got.err, errStdioChildRestarting)
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected initial MSYS2 Bash child loss")
+	}
+	initialStatus, err := os.ReadFile(filepath.Join(filepath.Dir(script), "first-run"))
+	require.NoError(t, err)
+	require.Equal(t, "initial-ok\n", string(initialStatus))
+
+	second := expectStartedStdioChild(t, started)
+	require.Equal(t, uint64(3), second.generation)
+	require.NotEqual(t, first.pid, second.pid)
+	require.Equal(t, second.pid, transport.StdioRuntimeInfo().PID)
+	wantEnvStatus := "ready\nCONTROL_PLANE_API_KEY=absent\nOPENAI_ADMIN_KEY=absent\nOPENAI_API_KEY=absent\nTT_TEST_PARENT_KEY=absent\nPATH=present\nHOME=present\nPWD=present\nMSYSTEM=present\nMSYS2_ROOT=present\n"
+	gotEnvStatus := make([]byte, len(wantEnvStatus))
+	transport.mu.Lock()
+	reader := transport.transport.Reader
+	transport.mu.Unlock()
+	envStatusDone := make(chan error, 1)
+	go func() {
+		_, readErr := io.ReadFull(reader, gotEnvStatus)
+		envStatusDone <- readErr
+	}()
+	select {
+	case readErr := <-envStatusDone:
+		require.NoError(t, readErr)
+		require.Equal(t, wantEnvStatus, string(gotEnvStatus))
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected replacement MSYS2 child credential presence report")
+	}
+	require.Equal(t, "fake-parent-cp", os.Getenv("CONTROL_PLANE_API_KEY"))
+	require.Equal(t, "fake-parent-admin", os.Getenv("OPENAI_ADMIN_KEY"))
+	require.Equal(t, "fake-parent-openai", os.Getenv("OPENAI_API_KEY"))
+	require.Equal(t, "fake-parent-custom", os.Getenv("TT_TEST_PARENT_KEY"))
+	select {
+	case <-shutdowner.ch:
+		t.Fatal("restart policy requested parent shutdown")
+	default:
+	}
+
+	require.NoError(t, stop())
+	for _, fakeValue := range []string{"fake-parent-cp", "fake-parent-admin", "fake-parent-openai", "fake-parent-custom"} {
+		require.NotContains(t, logBuffer.String(), fakeValue)
+	}
 }
 
 func TestStdioCommandTransportRestartsExitedChild(t *testing.T) {
@@ -554,6 +811,19 @@ func TestHelperProcess(t *testing.T) {
 		_ = os.Stdin.Close()
 		_, _ = io.WriteString(os.Stdout, "ready\n")
 		<-signals
+		os.Exit(0)
+	case "env_probe":
+		for _, name := range []string{
+			"CONTROL_PLANE_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_API_KEY", "TT_TEST_PARENT_KEY",
+			"PATH", "HOME", "PWD", "XDG_CONFIG_HOME", "LANG", "DISPLAY", "MSYSTEM", "MSYS2_ROOT",
+		} {
+			_, ok := os.LookupEnv(name)
+			state := "absent"
+			if ok {
+				state = "present"
+			}
+			_, _ = fmt.Fprintf(os.Stdout, "%s=%s\n", name, state)
+		}
 		os.Exit(0)
 	default:
 		if marker, ok := strings.CutPrefix(os.Args[3], "exit_once:"); ok {

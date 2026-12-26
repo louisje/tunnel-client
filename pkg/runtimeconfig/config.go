@@ -306,6 +306,7 @@ type ControlPlaneConfig struct {
 	ExitOnRequiredUpgrade bool
 	OrganizationID        string
 	APIKey                string
+	apiKeyEnvName         string
 	TokenProvider         func(context.Context) (string, error) `json:"-" yaml:"-"`
 	MaxInFlightRequests   int
 	PollTimeout           time.Duration
@@ -402,9 +403,12 @@ type MCPConfig struct {
 	UnixSocketPath      string
 	Command             string
 	CommandArgs         []string
-	TransportKind       MCPTransportKind
-	ClientCertificate   *tlsconfig.ClientCertificate
-	ChannelBindings     []MCPChannelBinding
+	// StdioParentCredentialEnvNames contains names, never values, of ambient
+	// env variables consumed as the parent Tunnel's control-plane credential.
+	StdioParentCredentialEnvNames []string `json:"-" yaml:"-"`
+	TransportKind                 MCPTransportKind
+	ClientCertificate             *tlsconfig.ClientCertificate
+	ChannelBindings               []MCPChannelBinding
 	// AllowNoMain is set only for an explicit poll allowlist that excludes main.
 	// It keeps zero-value MCPConfig compatibility for older callers.
 	AllowNoMain bool
@@ -861,6 +865,9 @@ func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, b
 	if err != nil {
 		return nil, nil, lookupEnv, err
 	}
+	if controlPlane.apiKeyEnvName != "" {
+		mcp.StdioParentCredentialEnvNames = []string{controlPlane.apiKeyEnvName}
+	}
 	mcp.ForwardRequestID = forwardRequestID
 	record := effectiveConfigRecord(fs, flavor, mcp, sources)
 	digest, err := record.SHA256()
@@ -1255,7 +1262,7 @@ func firstSet(values ...string) string {
 	return ""
 }
 
-func getControlPlaneAPIKey(flagValue string, lookupEnv func(string) (string, bool)) (string, error) {
+func getControlPlaneAPIKey(flagValue string, lookupEnv func(string) (string, bool)) (string, string, error) {
 	if flagValue != "" {
 		const (
 			envPrefix  = "env:"
@@ -1266,49 +1273,49 @@ func getControlPlaneAPIKey(flagValue string, lookupEnv func(string) (string, boo
 		case strings.HasPrefix(flagValue, envPrefix):
 			envVar := strings.TrimPrefix(flagValue, envPrefix)
 			if envVar == "" {
-				return "", errors.New("invalid control-plane.api-key: environment variable name is required after the env: prefix")
+				return "", "", errors.New("invalid control-plane.api-key: environment variable name is required after the env: prefix")
 			}
 			if val, ok := lookupEnv(envVar); ok {
 				if val == "" {
-					return "", fmt.Errorf("environment variable %s referenced by --control-plane.api-key is empty", envVar)
+					return "", envVar, fmt.Errorf("environment variable %s referenced by --control-plane.api-key is empty", envVar)
 				}
-				return val, nil
+				return val, envVar, nil
 			}
-			return "", fmt.Errorf("environment variable %s referenced by --control-plane.api-key is not set", envVar)
+			return "", envVar, fmt.Errorf("environment variable %s referenced by --control-plane.api-key is not set", envVar)
 		case strings.HasPrefix(flagValue, filePrefix):
 			path := strings.TrimPrefix(flagValue, filePrefix)
 			if path == "" {
-				return "", errors.New("invalid control-plane.api-key: file path is required after the file: prefix")
+				return "", "", errors.New("invalid control-plane.api-key: file path is required after the file: prefix")
 			}
 			data, err := os.ReadFile(path)
 			if err != nil {
-				return "", fmt.Errorf("read control-plane api key file %s: %w", path, err)
+				return "", "", fmt.Errorf("read control-plane api key file %s: %w", path, err)
 			}
 			key := strings.TrimSpace(string(data))
 			if key == "" {
-				return "", fmt.Errorf("file %s referenced by --control-plane.api-key is empty", path)
+				return "", "", fmt.Errorf("file %s referenced by --control-plane.api-key is empty", path)
 			}
-			return key, nil
+			return key, "", nil
 		default:
-			return "", fmt.Errorf("invalid control-plane.api-key: value must be prefixed with %q or %q", envPrefix, filePrefix)
+			return "", "", fmt.Errorf("invalid control-plane.api-key: value must be prefixed with %q or %q", envPrefix, filePrefix)
 		}
 	}
 
 	if val, ok := lookupEnv("CONTROL_PLANE_API_KEY"); ok {
 		if val == "" {
-			return "", errMissingControlPlaneAPIKey
+			return "", "CONTROL_PLANE_API_KEY", errMissingControlPlaneAPIKey
 		}
-		return val, nil
+		return val, "CONTROL_PLANE_API_KEY", nil
 	}
 
 	if val, ok := lookupEnv("OPENAI_API_KEY"); ok {
 		if val == "" {
-			return "", errMissingControlPlaneAPIKey
+			return "", "OPENAI_API_KEY", errMissingControlPlaneAPIKey
 		}
-		return val, nil
+		return val, "OPENAI_API_KEY", nil
 	}
 
-	return "", nil
+	return "", "", nil
 }
 
 func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), globalProxy *url.URL, globalProxySource ProxySource) (ControlPlaneConfig, error) {
@@ -1464,7 +1471,7 @@ func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, 
 
 	providerID := firstSet(getValue(fs, "control-plane.aws-identity-provider-id"), envOrDefault(lookupEnv, "CONTROL_PLANE_AWS_IDENTITY_PROVIDER_ID", ""))
 	serviceAccountID := firstSet(getValue(fs, "control-plane.aws-service-account-id"), envOrDefault(lookupEnv, "CONTROL_PLANE_AWS_SERVICE_ACCOUNT_ID", ""))
-	apiKey, err := getControlPlaneAPIKey(apiKeyFlagValue, lookupEnv)
+	apiKey, apiKeyEnvName, err := getControlPlaneAPIKey(apiKeyFlagValue, lookupEnv)
 	if err != nil {
 		return ControlPlaneConfig{}, err
 	}
@@ -1496,6 +1503,7 @@ func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, 
 		ExitOnRequiredUpgrade:  exitOnRequiredUpgrade,
 		OrganizationID:         organizationID,
 		APIKey:                 apiKey,
+		apiKeyEnvName:          apiKeyEnvName,
 		TokenProvider:          tokenProvider,
 		MaxInFlightRequests:    maxInFlight,
 		PollTimeout:            pollTimeout,

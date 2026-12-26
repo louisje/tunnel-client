@@ -4,6 +4,12 @@
 
 ## Planned
 
+### Personal Production (Louis approved 2026-12-26 19:20)
+- [x] PP-1a native STDIO child credential isolation and Windows/MSYS2 targeted and two-package regression; actual service deployment and Outland migration pending.
+- [ ] PP-1 least-privilege service identity and private profile credential provisioning/rotation; dependency/advisory review.
+- [ ] PP-2 representative real long/short parallel MCP, reconnect, deadline/cancel/context isolation; investigate intermittent Windows Multiplexer lifecycle pipe-close hang, do not mark fixed based on successful rerun.
+- [ ] PP-3 pinned source/lock/artifact, isolated install/upgrade/rollback and practical diagnosis; Personal Production acceptance is closure. Public Release/signing/unused Hosted Control Plane and deferred platforms/remote CI optional, not PASS.
+
 ### S — Release signing and trust
 - [x] S0 盤點完成；依 Louis 最新要求採 GitHub OIDC keyless＋人工核准，不額外管理私鑰：[Release signing and trust policy](docs/release-signing-trust-design.md)。
 - [ ] S1 本機 synthetic fixture policy/schema、既有 verifier binding、拒絕錯 identity/digest/subject/unknown/revoked/replayed key；不修改正式預設。
