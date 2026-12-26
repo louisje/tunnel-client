@@ -9,12 +9,13 @@ Usage:
     --artifact-dir <release-artifact-directory> \
     --release <vX.Y.Z> \
     --source-digest <40-character-commit-sha> \
+    [--profile <upstream|louisje-fork>] \
     [--trusted-root <trusted_root.jsonl>]
 
 Verifies the signed release provenance bundle with GitHub CLI, then proves
 that the verified SLSA statement covers every regular release artifact in the
 directory except the bundle itself. The bundle may live inside or outside the
-artifact directory.
+artifact directory. The default profile is upstream for compatibility.
 EOF
 }
 
@@ -28,6 +29,8 @@ artifact_dir=""
 release=""
 source_digest=""
 trusted_root=""
+profile="upstream"
+profile_set=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle)
@@ -48,6 +51,13 @@ while [[ $# -gt 0 ]]; do
     --source-digest)
       [[ $# -ge 2 && -n "${2:-}" ]] || die "--source-digest requires a value"
       source_digest="${2:-}"
+      shift 2
+      ;;
+    --profile)
+      [[ $# -ge 2 && -n "${2:-}" ]] || die "--profile requires a value"
+      [[ "$profile_set" == false ]] || die "--profile may only be supplied once"
+      profile="$2"
+      profile_set=true
       shift 2
       ;;
     --trusted-root)
@@ -75,6 +85,21 @@ done
   die "--release must be a v-prefixed semver tag"
 [[ "$source_digest" =~ ^[0-9a-f]{40}$ ]] ||
   die "--source-digest must be a 40-character lowercase commit SHA"
+case "$profile" in
+  upstream)
+    repository="openai/tunnel-client"
+    repository_id="1113421659"
+    signer_workflow="openai/tunnel-client/.github/workflows/release.yml"
+    ;;
+  louisje-fork)
+    repository="louisje/tunnel-client"
+    repository_id="1429428560"
+    signer_workflow="louisje/tunnel-client/.github/workflows/release.yml"
+    ;;
+  *)
+    die "unsupported release provenance profile: $profile"
+    ;;
+esac
 if [[ -n "$trusted_root" ]]; then
   [[ -f "$trusted_root" && ! -L "$trusted_root" ]] ||
     die "trusted root must be a regular file: $trusted_root"
@@ -95,11 +120,12 @@ verified_json="$tmp_dir/verified.json"
 verify_args=(
   "$anchor"
   --bundle "$bundle"
-  --repo openai/tunnel-client
-  --signer-workflow openai/tunnel-client/.github/workflows/release.yml
+  --repo "$repository"
+  --signer-workflow "$signer_workflow"
   --source-ref "refs/tags/$release"
   --source-digest "$source_digest"
   --signer-digest "$source_digest"
+  --cert-oidc-issuer https://token.actions.githubusercontent.com
   --predicate-type https://slsa.dev/provenance/v1
   --deny-self-hosted-runners
   --format json
@@ -109,7 +135,7 @@ if [[ -n "$trusted_root" ]]; then
 fi
 gh attestation verify "${verify_args[@]}" >"$verified_json"
 
-python3 - "$artifact_dir" "$bundle" "$verified_json" <<'PY'
+python3 - "$artifact_dir" "$bundle" "$verified_json" "$repository_id" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -119,6 +145,7 @@ import sys
 artifact_dir = pathlib.Path(sys.argv[1])
 bundle = pathlib.Path(sys.argv[2])
 verified_path = pathlib.Path(sys.argv[3])
+expected_repository_id = sys.argv[4]
 sha256_re = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -126,9 +153,21 @@ def fail(message: str) -> None:
     raise SystemExit(f"verify_release_provenance.sh: {message}")
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key}")
+        result[key] = value
+    return result
+
+
 try:
-    verified = json.loads(verified_path.read_text(encoding="utf-8"))
-except (OSError, json.JSONDecodeError) as exc:
+    verified = json.loads(
+        verified_path.read_text(encoding="utf-8"),
+        object_pairs_hook=unique_object,
+    )
+except (OSError, ValueError) as exc:
     fail(f"gh verification output is not valid JSON: {exc}")
 
 if not isinstance(verified, list) or len(verified) != 1:
@@ -139,6 +178,17 @@ if not isinstance(result, dict):
 verification_result = result.get("verificationResult")
 if not isinstance(verification_result, dict):
     fail("gh verification result is missing verificationResult")
+signature = verification_result.get("signature")
+if not isinstance(signature, dict):
+    fail("gh verification result is missing signature")
+certificate = signature.get("certificate")
+if not isinstance(certificate, dict):
+    fail("gh verification result is missing signature certificate")
+repository_id = certificate.get("sourceRepositoryIdentifier")
+if type(repository_id) is not str or not re.fullmatch(r"[0-9]+", repository_id):
+    fail("verified certificate has an invalid source repository identifier")
+if repository_id != expected_repository_id:
+    fail("verified certificate source repository identifier differs from selected profile")
 statement = verification_result.get("statement")
 if not isinstance(statement, dict):
     fail("gh verification result is missing statement")
