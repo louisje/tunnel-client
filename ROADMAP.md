@@ -5,15 +5,17 @@
 ## Planned
 
 ### Personal Production (Louis approved 2026-12-26 19:20)
-- [x] PP-1a native STDIO child credential isolation and Windows/MSYS2 targeted and two-package regression; actual service deployment and Outland migration pending.
+- [x] PP-1a native STDIO child credential isolation and Windows/MSYS2 targeted and two-package regression; deployed via exact de63a57; actual credential migration/least-privilege isolation deferred (not verified).
 - [ ] PP-1 least-privilege service identity and private profile credential provisioning/rotation; dependency/advisory review.
-- [x] PP-2a scoped Windows direct-child pipe shutdown/recovery ordering, tracked cleanup and final pkg/mcpclient regression (not deployed).
+- [x] PP-2a scoped Windows direct-child pipe shutdown/recovery ordering, tracked cleanup and final pkg/mcpclient regression (deployed in de63a57).
 - [ ] PP-2b representative real long/short parallel MCP, reconnect, deadline/cancel/context isolation, applicable service lifecycle.
-  - [x] Scoped Windows production stdio Job Object owner suspended-start/tree cleanup integration, descendant pipe and direct reap fixtures; full mcpclient PASS. Linux cross-compile only; exact candidate not yet deployed.
-  - [ ] Real representative service lifecycle/overlap under selected service identity; Unix native/deferred CI not claimed.
+  - [x] Scoped Windows production stdio Job Object owner suspended-start/tree cleanup integration, descendant pipe and direct reap fixtures; full mcpclient PASS. Linux cross-compile only; exact de63a57 deployed.
+  - [x] Representative Windows real service stop/start, exact de63a57/67cc531 running hashes, normal execute/reconnect and true cross-dialogue overlap (3.1415ms short dispatcher response during 18.041s long request). SYSTEM standalone; upstream queue latency remains.
+  - [ ] Deferred: least-privilege identity/real credential provisioning, live fault/cancellation/deadline and full context isolation, sustained reliability, Unix native/deferred CI. No false PASS.
 - [ ] PP-3 pinned source/lock/artifact, isolated install/upgrade/rollback and practical diagnosis; Personal Production acceptance is closure. Public Release/signing/unused Hosted Control Plane and deferred platforms/remote CI optional, not PASS.
-  - [x] Isolated Windows manual exact binary staging/rollback; latest de63a57 Go 1.27.5 build, version/help/synthetic doctor and same-volume atomic File.Replace old/new/old, original SHA restored; 41 evidence hashes verified. No live install or SCM verification.
-  - [ ] Actual pinned installation and service-owner upgrade/rollback or explicit scoped acceptance of manual workflow; product atomic installer not proven.
+  - [x] Isolated Windows manual exact binary staging/rollback; latest de63a57 Go 1.27.5 build, version/help/synthetic doctor and same-volume atomic File.Replace old/new/old, original SHA restored; 41 evidence hashes verified; actual manual service update separately verified below.
+  - [x] Actual Windows manual pinned Tunnel update 050dacf -> de63a57, running SHA and normal MCP verified; exact old SHA backup retained.
+  - [ ] Actual service rollback not exercised; product automatic pinned installer and upgrade/rollback remain follow-ons.
 
 ### S — Release signing and trust
 - [x] S0 盤點完成；依 Louis 最新要求採 GitHub OIDC keyless＋人工核准，不額外管理私鑰：[Release signing and trust policy](docs/release-signing-trust-design.md)。
