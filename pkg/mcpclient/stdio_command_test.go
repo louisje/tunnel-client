@@ -35,6 +35,135 @@ type stubShutdowner struct {
 	ch chan struct{}
 }
 
+type delayedReapPhysicalChild struct {
+	killCalled  chan struct{}
+	closeCalled chan struct{}
+	killOnce    sync.Once
+	closeOnce   sync.Once
+	inputErr    error
+}
+
+func newDelayedReapPhysicalChild(inputErr error) *delayedReapPhysicalChild {
+	return &delayedReapPhysicalChild{
+		killCalled:  make(chan struct{}),
+		closeCalled: make(chan struct{}),
+		inputErr:    inputErr,
+	}
+}
+
+func (p *delayedReapPhysicalChild) Start() error           { return nil }
+func (p *delayedReapPhysicalChild) PID() int               { return 4242 }
+func (p *delayedReapPhysicalChild) Wait() error            { return nil }
+func (p *delayedReapPhysicalChild) Signal(os.Signal) error { return nil }
+func (p *delayedReapPhysicalChild) Kill() error {
+	p.killOnce.Do(func() { close(p.killCalled) })
+	return nil
+}
+func (p *delayedReapPhysicalChild) Close() error {
+	return p.CloseWithContext(context.Background())
+}
+func (p *delayedReapPhysicalChild) CloseWithContext(context.Context) error {
+	p.closeOnce.Do(func() { close(p.closeCalled) })
+	return nil
+}
+func (p *delayedReapPhysicalChild) CloseInputWithContext(context.Context) error { return p.inputErr }
+func (p *delayedReapPhysicalChild) Write(data []byte) (int, error)              { return len(data), nil }
+
+func TestStdioRetirementWaitsForDirectReapBeforeLossCallback(t *testing.T) {
+	child := newDelayedReapPhysicalChild(nil)
+	waitDone := make(chan struct{})
+	lossCallback := make(chan struct{})
+	transport := &stdioCommandTransport{
+		childProcess:    child,
+		waitDone:        waitDone,
+		active:          true,
+		generation:      1,
+		signalForwarded: true,
+		onChildLost:     func() { close(lossCallback) },
+	}
+	waitReleased := false
+	defer func() {
+		if !waitReleased {
+			close(waitDone)
+		}
+	}()
+
+	transport.childLost(1, "synthetic child exit", nil, "child_exited")
+	select {
+	case <-child.killCalled:
+	case <-time.After(3 * stdioChildStopGrace):
+		t.Fatal("retirement did not reach forced cleanup")
+	}
+	select {
+	case <-lossCallback:
+		t.Fatal("loss callback ran before direct child Wait completed")
+	default:
+	}
+	transport.mu.Lock()
+	generation := transport.generation
+	transport.mu.Unlock()
+	if generation != 2 {
+		t.Fatalf("generation advanced while old child wait was unverified: got %d, want invalidated generation 2", generation)
+	}
+
+	close(waitDone)
+	waitReleased = true
+	select {
+	case <-lossCallback:
+	case <-time.After(2 * stdioChildStopGrace):
+		t.Fatal("loss callback did not run after direct child Wait completed")
+	}
+	transport.mu.Lock()
+	generation = transport.generation
+	transport.mu.Unlock()
+	if generation != 2 {
+		t.Fatalf("replacement generation started despite shutdown policy: got %d, want 2", generation)
+	}
+}
+
+func TestStdioStopInputFailureStillJoinsTrackedChildCleanup(t *testing.T) {
+	inputErr := errors.New("synthetic stdin close failure")
+	child := newDelayedReapPhysicalChild(inputErr)
+	waitDone := make(chan struct{})
+	transport := &stdioCommandTransport{
+		childProcess: child,
+		stdin:        child,
+		waitDone:     waitDone,
+		started:      true,
+		active:       true,
+		generation:   1,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*stdioChildStopGrace)
+	defer cancel()
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- transport.stop(ctx) }()
+
+	select {
+	case <-child.killCalled:
+	case <-ctx.Done():
+		t.Fatal("stop did not terminate the child after stdin close failed")
+	}
+	select {
+	case <-child.closeCalled:
+	case <-ctx.Done():
+		t.Fatal("stop did not start the tracked full cleanup attempt")
+	}
+	select {
+	case err := <-stopDone:
+		t.Fatalf("stop returned before direct child Wait completed: %v", err)
+	default:
+	}
+	close(waitDone)
+	select {
+	case err := <-stopDone:
+		if !errors.Is(err, inputErr) {
+			t.Fatalf("stop error=%v; want original stdin close failure", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("stop did not join direct child Wait after cleanup")
+	}
+}
+
 type startedStdioChild struct {
 	generation uint64
 	pid        int
@@ -126,13 +255,13 @@ func TestStdioCommandTransportFiltersParentCredentialsForInitialAndReplacementCh
 	transport.parentCredentialEnvNames = []string{"OPENAI_API_KEY", "TT_TEST_PARENT_KEY"}
 
 	for generation := uint64(1); generation <= 2; generation++ {
-		cmd, stdin, stdout, _, err := transport.prepareChild(generation)
+		_, child, stdin, stdout, _, err := transport.prepareChild(generation)
 		require.NoError(t, err)
-		require.NoError(t, cmd.Start())
+		require.NoError(t, child.Start())
 		_ = stdin.Close()
 		output, readErr := io.ReadAll(stdout)
-		waitErr := cmd.Wait()
-		_ = stdout.Close()
+		waitErr := child.Wait()
+		_ = child.Close()
 		require.NoError(t, readErr)
 		require.NoError(t, waitErr)
 		presence := make(map[string]string)
@@ -208,9 +337,9 @@ func TestStdioCommandTransportStartStop(t *testing.T) {
 
 	transport.mu.Lock()
 	started := transport.started
-	proc := transport.cmd
+	child := transport.childProcess
 	transport.mu.Unlock()
-	if !started || proc == nil || proc.Process == nil {
+	if !started || child == nil || child.PID() == 0 {
 		t.Fatal("expected stdio command process to be started")
 	}
 

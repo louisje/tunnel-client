@@ -8,8 +8,12 @@
 - [x] PP-1a native STDIO child credential isolation and Windows/MSYS2 targeted and two-package regression; actual service deployment and Outland migration pending.
 - [ ] PP-1 least-privilege service identity and private profile credential provisioning/rotation; dependency/advisory review.
 - [x] PP-2a scoped Windows direct-child pipe shutdown/recovery ordering, tracked cleanup and final pkg/mcpclient regression (not deployed).
-- [ ] PP-2b representative real long/short parallel MCP, reconnect, deadline/cancel/context isolation, applicable service lifecycle; Windows Job Object production tree containment / descendant-held stdin and stdout/stderr are OPEN, not verified by PP-2a.
+- [ ] PP-2b representative real long/short parallel MCP, reconnect, deadline/cancel/context isolation, applicable service lifecycle.
+  - [x] Scoped Windows production stdio Job Object owner suspended-start/tree cleanup integration, descendant pipe and direct reap fixtures; full mcpclient PASS. Linux cross-compile only; exact candidate not yet deployed.
+  - [ ] Real representative service lifecycle/overlap under selected service identity; Unix native/deferred CI not claimed.
 - [ ] PP-3 pinned source/lock/artifact, isolated install/upgrade/rollback and practical diagnosis; Personal Production acceptance is closure. Public Release/signing/unused Hosted Control Plane and deferred platforms/remote CI optional, not PASS.
+  - [x] Isolated Windows manual exact binary staging/rollback; old/new build, version/help/doctor and original SHA restored.
+  - [ ] Actual pinned installation and service-owner upgrade/rollback or explicit scoped acceptance of manual workflow; product atomic installer not proven.
 
 ### S — Release signing and trust
 - [x] S0 盤點完成；依 Louis 最新要求採 GitHub OIDC keyless＋人工核准，不額外管理私鑰：[Release signing and trust policy](docs/release-signing-trust-design.md)。

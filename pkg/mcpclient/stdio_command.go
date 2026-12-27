@@ -42,11 +42,13 @@ type stdioCommandTransport struct {
 	recovering               bool
 	recoveryCancel           context.CancelFunc
 	recoveryDone             chan struct{}
+	recoveryErr              error
 	onChildLost              func()
 	muxOwner                 *multiplexedStdioFactory
 	onMuxChildLost           func(uint64)
 	onChildStarted           func(uint64, int)
 	cmd                      *exec.Cmd
+	childProcess             stdioPhysicalChild
 	stdin                    io.WriteCloser
 	stdout                   io.ReadCloser
 	transport                *mcp.IOTransport
@@ -136,11 +138,11 @@ func (t *stdioCommandTransport) Transport(cfg *runtimeconfig.MCPConfig) (mcp.Tra
 		t.commandLabel = strings.Join(cfg.CommandArgs, " ")
 	}
 	t.generation = 1
-	cmd, stdin, stdout, transport, err := t.prepareChild(t.generation)
+	cmd, childProcess, stdin, stdout, transport, err := t.prepareChild(t.generation)
 	if err != nil {
 		return nil, err
 	}
-	t.cmd, t.stdin, t.stdout, t.transport = cmd, stdin, stdout, transport
+	t.cmd, t.childProcess, t.stdin, t.stdout, t.transport = cmd, childProcess, stdin, stdout, transport
 	t.waitDone = make(chan struct{})
 
 	t.lifecycle.Append(fx.Hook{
@@ -204,31 +206,24 @@ func (t *stdioCommandTransport) SetOnChildLost(callback func()) {
 	t.mu.Unlock()
 }
 
-func (t *stdioCommandTransport) prepareChild(generation uint64) (*exec.Cmd, io.WriteCloser, io.ReadCloser, *mcp.IOTransport, error) {
+func (t *stdioCommandTransport) prepareChild(generation uint64) (*exec.Cmd, stdioPhysicalChild, io.WriteCloser, io.ReadCloser, *mcp.IOTransport, error) {
 	cmd, err := shell2exec.Resolve(t.commandArgs)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("mcpclient: resolve stdio command: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("mcpclient: resolve stdio command: %w", err)
 	}
 	cmd.Env = filteredStdioChildEnv(cmd.Environ(), t.parentCredentialEnvNames)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("mcpclient: stdio command stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, nil, nil, nil, fmt.Errorf("mcpclient: stdio command stdout pipe: %w", err)
-	}
 	cmd.Stderr = os.Stderr
+	child, stdin, stdout, err := newStdioPhysicalChild(cmd)
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("mcpclient: prepare stdio child: %w", err)
+	}
 	transport := &mcp.IOTransport{
-		Reader: &stdioEOFReader{reader: stdout, onEOF: func() {
-			t.childLost(generation, "stdio MCP command stdout closed", io.EOF, "child_transport_closed")
-		}},
+		Reader: &stdioEOFReader{reader: stdout, onEOF: func() { t.childLost(generation, "stdio MCP command stdout closed", io.EOF, "child_transport_closed") }},
 		Writer: &stdioErrWriter{writer: stdin, onError: func(err error) {
 			t.childLost(generation, "stdio MCP command stdin write failed", err, "child_transport_closed")
 		}},
 	}
-	return cmd, stdin, stdout, transport, nil
+	return cmd, child, stdin, stdout, transport, nil
 }
 
 func filteredStdioChildEnv(parent []string, parentCredentialEnvNames []string) []string {
@@ -257,123 +252,111 @@ func filteredStdioChildEnv(parent []string, parentCredentialEnvNames []string) [
 
 func (t *stdioCommandTransport) start(ctx context.Context) error {
 	t.mu.Lock()
-	cmd := t.cmd
-	if cmd == nil || t.started {
+	cmd, child := t.cmd, t.childProcess
+	if cmd == nil || child == nil || t.started {
 		t.mu.Unlock()
 		return nil
 	}
-	if err := cmd.Start(); err != nil {
-		_ = t.stdin.Close()
-		_ = t.stdout.Close()
+	if err := child.Start(); err != nil {
+		closeErr := waitCleanupBounded(ctx, child)
+		if closeErr != nil {
+			t.recoveryErr = errors.Join(t.recoveryErr, closeErr)
+		}
 		t.mu.Unlock()
-		return fmt.Errorf("mcpclient: start stdio command: %w", err)
+		return errors.Join(fmt.Errorf("mcpclient: start stdio command: %w", err), closeErr)
 	}
-	t.started = true
-	t.active = true
+	t.started, t.active = true, true
 	t.childStartedAt = time.Now()
 	if t.observation != nil {
 		t.observationGeneration = t.observation.beginChild()
 		t.observation.childStarted(t.observationGeneration)
 	}
-	waitDone := t.waitDone
-	generation := t.generation
-	onChildStarted := t.onChildStarted
+	waitDone, generation, onChildStarted := t.waitDone, t.generation, t.onChildStarted
+	pid := child.PID()
 	t.mu.Unlock()
-
 	t.logInfo(ctx, "stdio MCP command started")
 	t.startSignalForwarding()
 	if onChildStarted != nil {
-		onChildStarted(generation, cmd.Process.Pid)
+		onChildStarted(generation, pid)
 	}
-	go t.waitForExit(cmd, waitDone, generation)
+	go t.waitForExit(child, waitDone, generation)
 	return nil
 }
 
 func (t *stdioCommandTransport) stop(ctx context.Context) error {
 	defer t.lifecycleLog.close()
 	t.mu.Lock()
-	t.stopping = true
-	t.active = false
-	cmd := t.cmd
-	waitDone := t.waitDone
-	stdin := t.stdin
-	stdout := t.stdout
-	started := t.started
-	cancel := t.recoveryCancel
-	recoveryDone := t.recoveryDone
-	observationGeneration := t.observationGeneration
+	t.stopping, t.active = true, false
+	child, stdin := t.childProcess, t.stdin
+	waitDone, cancel, recoveryDone := t.waitDone, t.recoveryCancel, t.recoveryDone
+	observationGeneration, started := t.observationGeneration, t.started
 	t.mu.Unlock()
 	t.stopSignalForwarding()
-
 	if cancel != nil {
 		cancel()
 	}
 	if recoveryDone != nil {
 		select {
 		case <-recoveryDone:
-			return nil
+			t.mu.Lock()
+			err, recoveryChild, recoveryWaitDone := t.recoveryErr, t.childProcess, t.waitDone
+			t.mu.Unlock()
+			if err != nil && recoveryChild != nil {
+				cleanupErr := waitCleanupBounded(ctx, recoveryChild)
+				if recoveryWaitDone != nil {
+					cleanupErr = errors.Join(cleanupErr, waitDirectChildBounded(ctx, recoveryWaitDone))
+				}
+				return errors.Join(err, cleanupErr)
+			}
+			return err
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	if cmd == nil || !started {
+	if child == nil {
 		return nil
+	}
+	if !started {
+		t.mu.Lock()
+		recoveryErr := t.recoveryErr
+		t.mu.Unlock()
+		cleanupErr := waitCleanupBounded(ctx, child)
+		if waitDone != nil {
+			cleanupErr = errors.Join(cleanupErr, waitDirectChildBounded(ctx, waitDone))
+		}
+		return errors.Join(recoveryErr, cleanupErr)
 	}
 	if t.observation != nil {
 		t.observation.childClosed(observationGeneration, "child_stopped")
 	}
-
-	if stdin != nil {
-		_ = stdin.Close()
+	if err := closeStdioInputBounded(ctx, child, stdin); err != nil {
+		return errors.Join(err, terminateChildAndWait(child, waitDone))
 	}
-	if cmd.Process != nil {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-	}
-
-	if waitDone != nil {
-		// Keep the read side open while the child exits. On Windows, closing
-		// StdoutPipe while its reader is blocked can wait for that same read.
-		timer := time.NewTimer(stdioChildStopGrace)
-		defer timer.Stop()
-		select {
-		case <-waitDone:
-		case <-ctx.Done():
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-			return ctx.Err()
-		case <-timer.C:
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-			select {
-			case <-waitDone:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+	_ = child.Signal(syscall.SIGTERM)
+	grace := time.NewTimer(stdioChildStopGrace)
+	defer grace.Stop()
+	select {
+	case <-waitDone:
+	case <-ctx.Done():
+		grace.Stop()
+		return errors.Join(ctx.Err(), terminateChildAndWait(child, waitDone))
+	case <-grace.C:
+		cleanupErr := terminateChildAndWait(child, waitDone)
+		if ctx.Err() != nil {
+			return errors.Join(ctx.Err(), cleanupErr)
 		}
+		return cleanupErr
 	}
-	if recoveryDone != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-recoveryDone:
-		}
-	}
-	if stdout != nil {
-		_ = stdout.Close()
-	}
-	return nil
+	return closeAndWaitChildBounded(ctx, child, waitDone)
 }
 
-func (t *stdioCommandTransport) waitForExit(cmd *exec.Cmd, waitDone chan struct{}, generation uint64) {
-	err := cmd.Wait()
+func (t *stdioCommandTransport) waitForExit(child stdioPhysicalChild, waitDone chan struct{}, generation uint64) {
+	err := child.Wait()
 	if err != nil {
 		t.logWarn(context.Background(), "stdio MCP command exited")
 	} else {
 		t.logInfo(context.Background(), "stdio MCP command exited")
 	}
-	// Closing broadcasts completion to every stop and retirement waiter.
 	close(waitDone)
 	t.childLost(generation, "stdio MCP command exited", err, "child_exited")
 }
@@ -387,8 +370,7 @@ func (t *stdioCommandTransport) childLost(generation uint64, reason string, caus
 		t.mu.Unlock()
 		return
 	}
-	t.active = false
-	t.recovering = true
+	t.active, t.recovering = false, true
 	t.generation++
 	if t.restartDelay == 0 || time.Since(t.childStartedAt) >= stdioRestartStableTime {
 		t.restartDelay = stdioRestartInitialDelay
@@ -398,33 +380,33 @@ func (t *stdioCommandTransport) childLost(generation uint64, reason string, caus
 			t.restartDelay = stdioRestartMaxDelay
 		}
 	}
-	delay := t.restartDelay
-	callback := t.onChildLost
-	muxCallback := t.onMuxChildLost
-	policy := t.policy
-	signalForwarded := t.signalForwarded
-	cmd, stdin, stdout, waitDone := t.cmd, t.stdin, t.stdout, t.waitDone
+	delay, callback, muxCallback := t.restartDelay, t.onChildLost, t.onMuxChildLost
+	policy, signalForwarded := t.policy, t.signalForwarded
+	child, stdin, stdout, waitDone := t.childProcess, t.stdin, t.stdout, t.waitDone
 	observationGeneration := t.observationGeneration
 	recoveryCtx, recoveryCancel := context.WithCancel(context.Background())
 	recoveryDone := make(chan struct{})
-	t.recoveryCancel = recoveryCancel
-	t.recoveryDone = recoveryDone
+	t.recoveryCancel, t.recoveryDone, t.recoveryErr = recoveryCancel, recoveryDone, nil
 	t.mu.Unlock()
-
 	if t.observation != nil {
 		t.observation.childClosed(observationGeneration, observationReason)
 	}
 	if !signalForwarded && policy != runtimeconfig.StdioFailurePolicyExit {
 		t.logWarn(context.Background(), "stdio MCP command failed; restarting child", slog.String("reason", reason))
 	}
-
-	// Pipe failure callbacks may run on the mux reader or writer goroutine.
-	// Retire the owned child first in a managed recovery goroutine so neither
-	// stdout.Close nor router.Close can synchronously wait on that same reader.
 	go func() {
 		defer close(recoveryDone)
 		defer recoveryCancel()
-		t.retireChild(recoveryCtx, cmd, stdin, stdout, waitDone)
+		if err := t.retireChild(recoveryCtx, child, stdin, stdout, waitDone); err != nil {
+			t.mu.Lock()
+			if t.recoveryDone == recoveryDone {
+				t.recoveryErr = err
+			}
+			t.mu.Unlock()
+			t.logWarn(context.Background(), "stdio MCP child cleanup unverified", slog.String("error", err.Error()))
+			t.requestShutdown("stdio MCP child cleanup unverified", err)
+			return
+		}
 		if muxCallback != nil {
 			muxCallback(generation)
 		} else if callback != nil {
@@ -438,6 +420,18 @@ func (t *stdioCommandTransport) childLost(generation uint64, reason string, caus
 	}()
 }
 
+func (t *stdioCommandTransport) retainCleanupOwner(child stdioPhysicalChild, stdin io.WriteCloser, stdout io.ReadCloser, err error) {
+	if err == nil {
+		return
+	}
+	t.mu.Lock()
+	t.childProcess, t.stdin, t.stdout = child, stdin, stdout
+	t.started, t.active, t.recovering = false, false, false
+	t.recoveryErr = errors.Join(t.recoveryErr, err)
+	t.mu.Unlock()
+	t.logWarn(context.Background(), "stdio MCP child cleanup unverified", slog.String("error", err.Error()))
+	t.requestShutdown("stdio MCP child cleanup unverified", err)
+}
 func (t *stdioCommandTransport) restartChild(ctx context.Context, recoveryDone chan struct{}, delay time.Duration) {
 	for {
 		timer := time.NewTimer(delay)
@@ -447,22 +441,22 @@ func (t *stdioCommandTransport) restartChild(ctx context.Context, recoveryDone c
 			return
 		case <-timer.C:
 		}
-
 		t.mu.Lock()
 		generation := t.generation + 1
 		t.mu.Unlock()
-		cmd, stdin, stdout, transport, err := t.prepareChild(generation)
+		cmd, child, stdin, stdout, transport, err := t.prepareChild(generation)
 		if err == nil {
 			t.mu.Lock()
 			if t.stopping || ctx.Err() != nil {
 				t.mu.Unlock()
-				_ = stdin.Close()
-				_ = stdout.Close()
+				if closeErr := waitCleanupBounded(ctx, child); closeErr != nil {
+					t.retainCleanupOwner(child, stdin, stdout, closeErr)
+				}
 				return
 			}
-			err = cmd.Start()
+			err = child.Start()
 			if err == nil {
-				t.cmd, t.stdin, t.stdout, t.transport = cmd, stdin, stdout, transport
+				t.cmd, t.childProcess, t.stdin, t.stdout, t.transport = cmd, child, stdin, stdout, transport
 				t.waitDone = make(chan struct{})
 				t.generation = generation
 				t.childStartedAt = time.Now()
@@ -471,15 +465,13 @@ func (t *stdioCommandTransport) restartChild(ctx context.Context, recoveryDone c
 					t.observationGeneration = t.observation.beginChild()
 					t.observation.childStarted(t.observationGeneration)
 				}
-				t.active = true
-				t.recovering = false
-				waitDone := t.waitDone
-				onChildStarted := t.onChildStarted
+				t.active, t.recovering = true, false
+				waitDone, onChildStarted := t.waitDone, t.onChildStarted
 				t.mu.Unlock()
 				t.logInfo(context.Background(), "stdio MCP command restarted")
-				go t.waitForExit(cmd, waitDone, generation)
+				go t.waitForExit(child, waitDone, generation)
 				if onChildStarted != nil {
-					onChildStarted(generation, cmd.Process.Pid)
+					onChildStarted(generation, child.PID())
 				}
 				t.mu.Lock()
 				stopping := t.stopping || ctx.Err() != nil
@@ -489,15 +481,29 @@ func (t *stdioCommandTransport) restartChild(ctx context.Context, recoveryDone c
 				}
 				t.mu.Unlock()
 				if stopping {
-					_ = stdin.Close()
-					_ = cmd.Process.Kill()
-					<-waitDone
+					_ = child.Kill()
+					select {
+					case <-waitDone:
+					case <-ctx.Done():
+					case <-time.After(stdioChildStopGrace):
+					}
+					// stop has already cancelled the recovery context. Cleanup must
+					// outlive that signal so the recovery owner can finish or retain
+					// an explicit cleanup error instead of storing context.Canceled.
+					cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), stdioChildStopGrace)
+					cleanupErr := closeAndWaitChildBounded(cleanupCtx, child, waitDone)
+					cleanupCancel()
+					if cleanupErr != nil {
+						t.retainCleanupOwner(child, stdin, stdout, cleanupErr)
+					}
 				}
 				return
 			}
 			t.mu.Unlock()
-			_ = stdin.Close()
-			_ = stdout.Close()
+			if closeErr := waitCleanupBounded(ctx, child); closeErr != nil {
+				t.retainCleanupOwner(child, stdin, stdout, closeErr)
+				return
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -512,31 +518,93 @@ func (t *stdioCommandTransport) restartChild(ctx context.Context, recoveryDone c
 	}
 }
 
-func (t *stdioCommandTransport) retireChild(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser, stdout io.ReadCloser, waitDone chan struct{}) {
-	if stdin != nil {
-		_ = stdin.Close()
+func (t *stdioCommandTransport) retireChild(ctx context.Context, child stdioPhysicalChild, stdin io.WriteCloser, stdout io.ReadCloser, waitDone chan struct{}) error {
+	if child == nil {
+		return nil
 	}
-	if cmd == nil || cmd.Process == nil || waitDone == nil {
-		if stdout != nil {
-			_ = stdout.Close()
+	if err := closeStdioInputBounded(ctx, child, stdin); err != nil {
+		cleanupErr := terminateChildAndWait(child, waitDone)
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			// The recovery context is canceled by stop to hand cleanup to the
+			// stopping owner; a verified cleanup makes that cancellation benign.
+			return cleanupErr
 		}
-		return
+		return errors.Join(err, cleanupErr)
 	}
-	_ = cmd.Process.Signal(syscall.SIGTERM)
-	timer := time.NewTimer(stdioChildStopGrace)
-	defer timer.Stop()
+	_ = child.Signal(syscall.SIGTERM)
+	grace := time.NewTimer(stdioChildStopGrace)
+	defer grace.Stop()
 	select {
 	case <-waitDone:
 	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		<-waitDone
-	case <-timer.C:
-		_ = cmd.Process.Kill()
-		<-waitDone
+		grace.Stop()
+		// This is the internal recovery context. stop owns the caller's context
+		// result and will report it if its own deadline expires.
+		return terminateChildAndWait(child, waitDone)
+	case <-grace.C:
+		return terminateChildAndWait(child, waitDone)
 	}
-	if stdout != nil {
-		_ = stdout.Close()
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), stdioChildStopGrace)
+	defer cancel()
+	return closeAndWaitChildBounded(cleanupCtx, child, waitDone)
+}
+
+func closeStdioInputBounded(ctx context.Context, child stdioPhysicalChild, stdin io.WriteCloser) error {
+	if stdin == nil {
+		return nil
 	}
+	inputCtx, cancel := context.WithTimeout(ctx, stdioChildStopGrace)
+	err := child.CloseInputWithContext(inputCtx)
+	cancel()
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	_ = child.Kill()
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), stdioChildStopGrace)
+	defer cleanupCancel()
+	cleanupErr := child.CloseInputWithContext(cleanupCtx)
+	if ctx.Err() != nil {
+		return errors.Join(ctx.Err(), cleanupErr)
+	}
+	return cleanupErr
+}
+
+func closeAndWaitChildBounded(ctx context.Context, child stdioPhysicalChild, waitDone <-chan struct{}) error {
+	closeErr := waitCleanupBounded(ctx, child)
+	waitErr := waitDirectChildBounded(ctx, waitDone)
+	return errors.Join(closeErr, waitErr)
+}
+
+func waitDirectChildBounded(ctx context.Context, waitDone <-chan struct{}) error {
+	if waitDone == nil {
+		return errors.New("mcpclient: stdio child direct wait unverified: wait signal unavailable")
+	}
+	select {
+	case <-waitDone:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("mcpclient: stdio child direct wait unverified: %w", ctx.Err())
+	}
+}
+
+func terminateChildAndWait(child stdioPhysicalChild, waitDone <-chan struct{}) error {
+	killErr := child.Kill()
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), stdioChildStopGrace)
+	defer cancel()
+	cleanupErr := closeAndWaitChildBounded(cleanupCtx, child, waitDone)
+	if cleanupErr == nil {
+		return nil
+	}
+	return errors.Join(killErr, cleanupErr)
+}
+
+func waitCleanupBounded(ctx context.Context, child stdioPhysicalChild) error {
+	cleanupCtx, cancel := context.WithTimeout(ctx, stdioChildStopGrace)
+	defer cancel()
+	return child.CloseWithContext(cleanupCtx)
 }
 
 func (t *stdioCommandTransport) requestShutdown(reason string, cause error) {
@@ -576,7 +644,7 @@ func (t *stdioCommandTransport) requestShutdown(reason string, cause error) {
 func (t *stdioCommandTransport) startSignalForwarding() {
 	t.mu.Lock()
 	cmd := t.cmd
-	if cmd == nil || cmd.Process == nil || t.signals != nil {
+	if cmd == nil || t.childProcess == nil || t.childProcess.PID() == 0 || t.signals != nil {
 		t.mu.Unlock()
 		return
 	}
@@ -615,7 +683,8 @@ func (t *stdioCommandTransport) forwardSignal(cmd *exec.Cmd, sig os.Signal) {
 		// Keep signal intent and child loss ordered even if Process.Signal
 		// races the child exit and fails.
 		t.signalForwarded = true
-		failed := cmd.Process == nil || cmd.Process.Signal(sig) != nil
+		child := t.childProcess
+		failed := child == nil || child.Signal(sig) != nil
 		t.mu.Unlock()
 		if failed {
 			t.requestShutdown("parent signal after stdio MCP command exit", nil)
@@ -647,8 +716,8 @@ func (t *stdioCommandTransport) StdioRuntimeInfo() StdioRuntimeInfo {
 	if info.Command == "" && t.cmd != nil {
 		info.Command = strings.Join(t.cmd.Args, " ")
 	}
-	if t.active && t.cmd != nil && t.cmd.Process != nil {
-		info.PID = t.cmd.Process.Pid
+	if t.active && t.childProcess != nil {
+		info.PID = t.childProcess.PID()
 	}
 	return info
 }
