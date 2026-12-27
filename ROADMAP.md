@@ -12,7 +12,7 @@
   - [x] Scoped Windows production stdio Job Object owner suspended-start/tree cleanup integration, descendant pipe and direct reap fixtures; full mcpclient PASS. Linux cross-compile only; exact candidate not yet deployed.
   - [ ] Real representative service lifecycle/overlap under selected service identity; Unix native/deferred CI not claimed.
 - [ ] PP-3 pinned source/lock/artifact, isolated install/upgrade/rollback and practical diagnosis; Personal Production acceptance is closure. Public Release/signing/unused Hosted Control Plane and deferred platforms/remote CI optional, not PASS.
-  - [x] Isolated Windows manual exact binary staging/rollback; old/new build, version/help/doctor and original SHA restored.
+  - [x] Isolated Windows manual exact binary staging/rollback; latest de63a57 Go 1.27.5 build, version/help/synthetic doctor and same-volume atomic File.Replace old/new/old, original SHA restored; 41 evidence hashes verified. No live install or SCM verification.
   - [ ] Actual pinned installation and service-owner upgrade/rollback or explicit scoped acceptance of manual workflow; product atomic installer not proven.
 
 ### S — Release signing and trust
