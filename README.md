@@ -32,6 +32,11 @@ then read the onboarding guide below.
   `--control-plane.residency`, `CONTROL_PLANE_RESIDENCY`, or YAML
   `control_plane.residency`. See the [endpoint catalog and mTLS settings](docs/configuration.md#residency-endpoint-selection).
   Endpoint selection is independent of regional Tunnel service availability.
+- **Moving to TLS 1.3?** The client already negotiates TLS 1.3 with compatible
+  peers. Use `--tls-warn-below=1.3` to find connections using TLS 1.2, then
+  `--tls-min-version=1.3` to require TLS 1.3 or newer. You can also
+  [set separate minimums](docs/configuration.md#outbound-tls-versions) for
+  the control plane, MCP and Harpoon.
 - **Need the shortest working path from localhost or a private MCP server to
   ChatGPT or Codex?** Start with [`docs/onboarding.md`](docs/onboarding.md).
 - **Need the customer-shareable network and trust-boundary story?** Read
@@ -131,6 +136,10 @@ return client.Run(ctx)
 
 The runnable [Go SDK example](examples/go-sdk-inmemory) registers an `echo`
 tool and connects it to the OpenAI Tunnel control plane.
+
+Set `Config.TLSMinVersion`, `Config.ControlPlaneTLSMinVersion` or
+`Config.TLSWarnBelow` to `"1.2"` or `"1.3"` for the SDK's control-plane
+connections. The application owns the MCP transport.
 
 If your gateway serves tunnel runtime requests under a custom path, set
 `--control-plane.tunnel-base-path=/custom/tunnels` or set `Config.TunnelBasePath`
@@ -315,7 +324,8 @@ lifecycle work, use the native `tunnel-client runtimes ...` and
 Supervision choice:
 
 - Use `tunnel-client run ...` for a foreground daemon attached to the current
-  terminal or supervised by the OS; see [macOS login startup](#start-at-macos-login).
+  terminal or supervised by the OS. See [macOS login startup](#start-at-macos-login)
+  and [Windows shutdown and upgrades](docs/configuration.md#windows-shutdown-and-upgrades).
 - For a long-lived local runtime managed by Codex, prefer
   `tunnel-client runtimes connect ...`. Do not use `nohup` or `disown` as the
   tunnel-client supervision path.
@@ -348,8 +358,9 @@ Which value comes from where:
 
 Required tunnel permissions:
 
-- Runtime users and the principal that creates `CONTROL_PLANE_API_KEY` need
-  Tunnels **Read** + **Use**.
+- Restrict `CONTROL_PLANE_API_KEY` to Tunnels **Read** + **Use**. For a tunnel
+  shared with an organization or workspace, the service also checks that the
+  active organization or workspace has **Use** on that tunnel.
 - Tunnel managers need Tunnels **Read** + **Manage**, plus **Use** if they also
   run the daemon or attach ChatGPT connectors.
 - Admin-key creators need the Platform admin-key permission in addition to any
@@ -388,12 +399,29 @@ That setting restores nonzero client exit on these failures; intentional
 shutdown still exits successfully. Remove the new flag or YAML key before
 downgrading to a version that does not recognize it.
 
-Stdio initialization is checked automatically. Legacy calls require a successful
-`initialize` exchange followed by `notifications/initialized`; premature calls
-return `mcp_initialization_required` immediately. Self-contained MCP requests
+**Shared stdio initialization.** Legacy callers on the same channel share one
+child. Each forwarded legacy `initialize` starts a new handshake, even with
+the same protocol version. If caller B initializes after caller A is ready, A's
+`tools/list` or `tools/call` can return HTTP 409 / JSON-RPC `-32002`
+(`origin: tunnel-client`, `error_type: mcp_initialization_required`) before
+reaching the child. Coordinate callers so they wait for a successful
+`initialize` response and delivery of
+`notifications/initialized` before sending or retrying tool requests.
+
+If your server and callers support automatic notification, set
+`MCP_STDIO_SEND_INITIALIZED_NOTIFICATION=true`. This
+[optional setting](docs/configuration.md#mcp-server) is off by default.
+After a successful legacy `initialize`, the client sends
+the notification before admitting the next command and suppresses a later
+duplicate. Callers still share state and must start a new handshake after
+an initialization failure or child replacement. Self-contained MCP requests
 using protocol version `2026-07-28` or later pass through without a handshake.
-The caller owns initialization, including after child replacement. See
-[configuration](docs/configuration.md#mcp-server) for lifecycle behavior.
+
+To diagnose a 409, record UTC timestamps, method order, response codes and
+the notification setting. On the main channel, compare `child_generation`
+and `initialize_epoch` in [`/health/mcp`](docs/health.md). A higher epoch on
+the same child shows another `initialize` was forwarded. Check notification
+delivery separately, even if `initialize.ok` is true. Omit payloads and credentials.
 
 If you need the tunnel id or runtime/admin keys first, open the matching URL
 above before running `init`. If your rollout has self-serve tunnel access,

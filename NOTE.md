@@ -4,6 +4,15 @@
 
 ## In Progress
 
+- 2026-12-28 Upstream Sync: US0–US7 local integration and verification complete. Refreshed refs matched local 7a18f95 / upstream 3d5bdb3, base 72a7169, 88/14. Master has an uncommitted merge with MERGE_HEAD 3d5bdb3; three conflicts resolved. No branch, worktree, commit, push or service restart.
+- Retained local profile precedence, parent credential isolation and STDIO contracts. Pinned MCP TLS policy and provenance in the effective configuration record with mutation tests. Fixed the late-child test's executable lookup; ten consecutive runs passed.
+- Build, vet, full Go tests and targeted race tests passed on Linux AMD64. Isolated Terminal Toolkit E2E passed for serialized/multiplexed and standard/codemode. Full test/race execution 41e474ed-295a-4d55-8795-11f5e23b100b.
+- Rebuilt three SBOM baselines across six platforms. A virtual /dev staging path caused Syft to omit Go packages on the first attempt; those outputs were discarded. Added dependency inventory guards, a negative fixture and regular-filesystem staging fallback. Reproducibility check passed in execution 662b69db-eaa7-4b8b-a8a1-3eeba19331d9. SPDX package counts are 821/409/821 for client/runtime/runtime-cloudflared. Manifest SHA-256 187a131ecde412839bbd916b786c38bc1022a35e8134d64631603cb687947af5.
+- Reviewed reserved STDIO mode metadata and Harpoon session cancellation registration ordering. Existing behavior retained; proxy reattach ordering remains a follow-up review risk. Native Windows/macOS acceptance and production deployment remain deferred. Production NO-GO pending separate authorization.
+
+
+
+
 - 2026-12-28：Modern MCP 配合路線已規劃，待 Toolkit MM0–MM4；MM5 驗證雙協定、無握手／無 discovery、兩種 router、generation restart 與 health receipts。暫不修改程式碼。
 
 - 2026-12-28：STDIO forwarding mode 改在實體 initialize 注入，後續工具呼叫不再注入。Go build、vet、完整測試及跨專案 E2E 通過。完整測試使用 `TUNNEL_CLIENT_CODEX_APP_SERVER_CMD=/bin/sh` 以補足本機缺少 codex/zsh 的測試環境，並採 `-p 2`。未提交、推送或重啟服務。

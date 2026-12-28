@@ -46,8 +46,12 @@ def write_fixture(directory_name, mutation=None):
     documents = {}
     for name in names:
         version = "SPDX-2.2" if mutation == "invalid-spdx" and name == names[0] else "SPDX-2.3"
+        packages = [{"externalRefs": [{"referenceLocator": "pkg:golang/" + dependency + "@v1.0.0"}]}
+                    for dependency in ("github.com/spf13/pflag", "github.com/aws/aws-sdk-go-v2")]
+        if mutation == "empty-inventory" and name == names[0]:
+            packages = []
         contents = (
-            json.dumps({"spdxVersion": version, "name": name}, sort_keys=True) + "\n"
+            json.dumps({"spdxVersion": version, "name": name, "packages": packages}, sort_keys=True) + "\n"
         ).encode()
         (directory / name).write_bytes(contents)
         documents[name] = {"sha256": digest(contents)}
@@ -75,6 +79,7 @@ write_fixture("tampered", "tampered-document")
 write_fixture("invalid-spdx", "invalid-spdx")
 write_fixture("missing-entry", "missing-entry")
 write_fixture("untracked-document", "untracked-document")
+write_fixture("empty-inventory", "empty-inventory")
 PY
 
 run_fixture() {
@@ -101,3 +106,4 @@ assert_rejected tampered "checksum mismatch"
 assert_rejected invalid-spdx "is not SPDX 2.3"
 assert_rejected missing-entry "missing required documents"
 assert_rejected untracked-document "document coverage mismatch"
+assert_rejected empty-inventory "missing expected Go dependency"

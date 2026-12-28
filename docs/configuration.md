@@ -303,6 +303,9 @@ credential chain, including ECS task credentials. The role needs
 and refreshes it before expiry while serving `https://api.openai.com`.
 The same configuration is available under `control_plane.aws_identity_provider_id`
 and `control_plane.aws_service_account_id` in YAML.
+The [control-plane TLS minimum](#outbound-tls-versions) covers the STS
+request and the OpenAI token exchange. Check how the AWS SDK obtains its
+initial credentials separately.
 
 ## Commands
 
@@ -426,7 +429,8 @@ endpoint or selected mTLS endpoint; a matching ordinary endpoint upgrades to
 mTLS when certificates are configured. Conflicting origins, credentials, paths,
 query strings, fragments, and nonstandard ports are rejected. Control-plane
 redirects are not followed. Outbound proxy selection and CA bundles retain their
-existing settings; HTTP CONNECT proxies retain TLS to the selected endpoint.
+existing settings. HTTP CONNECT proxies retain TLS to the selected endpoint.
+A [global TLS minimum](#outbound-tls-versions) also requires TLS to the proxy.
 
 For example, this configuration selects the EU mTLS endpoint once service support
 is available; it does not make EU Tunnel service available today:
@@ -540,8 +544,14 @@ endpoints must still match the selected residency.
   - Behavior: tunnel-client adds this to the configured or proxy-learned wait
     when setting the HTTP/context deadline, including on the first poll attempt,
     so a normal `204 No Content` empty poll can complete without being classified
-    as a client timeout. Test profiles
-    can override it with a smaller millisecond duration such as `500ms`.
+    as a client timeout. Test profiles can override it with a smaller
+    millisecond duration such as `500ms`.
+  - If a sent poll times out before response headers arrive, the runtime
+    uses a fresh connection for the next poll after the usual backoff.
+    Uploads already in progress can finish on their original connections
+    within their existing deadlines. SDK applications that supply their own
+    HTTP transport, TLS dialer, or protocol handler retain control of their
+    connections.
 - **Poll channels (optional)**
   - Flag (repeatable): `--control-plane.poll-channel=main`
   - Env: `CONTROL_PLANE_POLL_CHANNELS=main,harpoon`
@@ -657,6 +667,54 @@ probe, protected-resource metadata, and authorization-server metadata hosted
 there. Startup discovery has no inbound ID, and discovery at separate trusted
 origins receives none. This setting does not forward an ID for OAuth shim
 `call_target` requests. Existing same-origin redirect restrictions still apply.
+
+## Outbound TLS versions
+
+By default, the client negotiates TLS 1.3 when available and still accepts
+TLS 1.2. Warnings are off. To audit real traffic, including OAuth refresh,
+start the runtime with `--tls-warn-below=1.3`. Once all paths are ready,
+restart with `--tls-min-version=1.3` to require TLS 1.3 or newer.
+
+| Flag | Environment | YAML or profile | Applies to |
+| --- | --- | --- | --- |
+| `--tls-min-version` | `TUNNEL_CLIENT_TLS_MIN_VERSION` | `tls_min_version` | All three scopes and their proxies |
+| `--control-plane.tls-min-version` | `CONTROL_PLANE_TLS_MIN_VERSION` | `control_plane.tls_min_version` | OpenAI polling, response uploads, metadata, authentication and management calls |
+| `--mcp.tls-min-version` | `MCP_TLS_MIN_VERSION` | `mcp.tls_min_version` | All HTTP MCP channels and OAuth discovery |
+| `--harpoon.tls-min-version` | `HARPOON_TLS_MIN_VERSION` | `harpoon.tls_min_version` | Allowlisted REST calls and OAuth requests forwarded through Harpoon |
+| `--tls-warn-below` | `TUNNEL_CLIENT_TLS_WARN_BELOW` | `tls_warn_below` | Warn on successful handshakes below this version without blocking traffic |
+
+Use `1.2` or `1.3` for each setting. Omit unused settings. Empty values are
+invalid. Flags override environment variables, which override YAML for the
+**same key**. A scoped minimum can raise the global minimum. A lower value
+fails configuration validation. The client never retries below the effective
+minimum.
+
+For example, add these keys to an existing profile to require TLS 1.3 for
+both MCP discovery and token refresh through Harpoon while auditing the
+control plane. Merge the keys into any existing sections.
+
+```yaml
+tls_warn_below: "1.3"
+mcp:
+  tls_min_version: "1.3"
+harpoon:
+  tls_min_version: "1.3"
+```
+
+- An explicit minimum, even `1.2`, requires HTTPS for network destinations in
+  scope, including loopback and redirects. Stdio, in-memory transports and
+  plaintext HTTP over Unix sockets have no TLS handshake.
+- A global minimum also requires any selected proxy to use HTTPS. A scoped
+  minimum alone permits HTTP CONNECT to an HTTPS destination. With an HTTPS
+  proxy, both the proxy and destination TLS handshakes must meet the minimum.
+- Verify upstream connections made by TLS-terminating proxies and load
+  balancers separately. These settings do not govern the local health listener,
+  `cloudflared`, browser sign-in or OAuth requests made outside the client.
+
+See [TLS checks and metrics](troubleshooting.md#tls-checks-and-metrics) for
+validation steps. Upgrade each client before adding new keys to its profile.
+Before rolling back to an older client, remove unsupported flags and keys
+and account for the loss of client-side enforcement.
 
 ## TLS trust (custom CA bundle)
 
@@ -968,10 +1026,13 @@ routing, streaming, OAuth discovery, and common setup pitfalls, see
   previous binary with the unchanged legacy YAML/flags and pre-staged environment
   variable, or restore its matching configuration if new YAML/flags were adopted.
   Running the previous binary temporarily removes the new protection.
-- Forwards inbound `Authorization` headers and protected-resource discovery
-  GETs through the tunnel client. Discovery payload `resource` values and
-  `WWW-Authenticate resource_metadata` values are rewritten to tunnel-service
-  URLs for the same `tunnel_id`.
+- If a Streamable HTTP request includes an `Authorization` header, the client
+  forwards it only to the configured MCP origin. Stdio does not carry this
+  header.
+- When OAuth discovery is enabled, the client handles queued protected-resource
+  discovery GETs. The tunnel service rewrites discovery URLs while retaining
+  the server's [OAuth resource identifier](architecture.md#choosing-a-stable-oauth-resource)
+  for audience selection.
 - Uses `authorization_servers[0]` from PRMD as the source of truth and metadata
   fetch target for auth-server metadata enrichment and Harpoon OAuth target
   registration.
@@ -1125,6 +1186,7 @@ later OAuth discovery commands or registry mutations.
   - Flag: `--harpoon.allow-plaintext-http`
   - Env: `HARPOON_ALLOW_PLAINTEXT_HTTP`
   - Default: `false`
+  - Leave disabled when setting a global or Harpoon TLS minimum.
   - OAuth-discovered protected-resource targets use this same policy. For a
     trusted HTTP loopback MCP endpoint, prefer HTTPS or explicitly enable this
     setting so its PRMD source target can be registered.
@@ -1493,10 +1555,41 @@ header policy.
   - Flag: `--pid.file`
   - Env: `PID_FILE`
 
+### Windows shutdown and upgrades
+
+If a supervisor started `tunnel-client run` without a console
+(`CREATE_NO_WINDOW`), the client has no supported way to request graceful
+shutdown of that instance. `runtimes connect` cannot adopt it.
+`runtimes stop <alias>` only controls a managed runtime. On Windows it uses
+`TerminateProcess`, which bypasses graceful cleanup.
+
+For future interactive runs, use a dedicated console and press Ctrl+C to
+request shutdown. For automation, launch the client in the supervisor's
+console with `CREATE_NEW_PROCESS_GROUP` and send
+[`CTRL_BREAK_EVENT`](https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent)
+to that group ID. Only group members sharing the sender's console receive
+the event, which can include MCP children. Keep independent tunnels in
+separate groups and avoid broadcasting to the whole console.
+
+Before maintenance, pause new calls to the affected tunnel, wait for callers
+to finish outstanding requests, and disable automatic restarts for that
+instance. Shutdown can cancel in-flight requests. During normal shutdown the
+client closes the stdio pipes and waits for the direct MCP child within its
+shutdown timeout. It cannot guarantee that the child or its descendants exit
+cleanly.
+
+Have the supervisor wait on the client process handle and check the exit
+code. Verify separately that any MCP or panel processes exited. A failed
+health probe or missing PID file alone cannot confirm exit. If the current
+launch has no graceful stop mechanism, defer replacement until the process
+exits. Never overlap [stdio instances for the same tunnel](#stdio-deployment-limits).
+
 ## Admin (tunnel management) flags
 
 Used with `tunnel-client admin tunnels ...`:
 
+- **Outbound TLS** — Use the [global or control-plane minimum](#outbound-tls-versions)
+  flag or its environment variable.
 - **Admin key**
   - Flag: `--admin-key` (accepts raw value, `env:VAR`, or `file:/path`)
   - Env: `OPENAI_ADMIN_KEY`

@@ -921,41 +921,28 @@ func TestPollerLogsAPIStatusErrorDetails(t *testing.T) {
 	queue := &chanQueue{ch: make(chan controlplane.PolledCommand, 1)}
 	var output strings.Builder
 	logger := slog.New(slog.NewTextHandler(&output, nil))
-	reader := sdkmetric.NewManualReader()
-	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	defer func() {
-		_ = meterProvider.Shutdown(context.Background())
-	}()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	fetcher := &sequenceFetcher{
-		errs: []error{
-			&APIStatusError{
-				prefix:     "controlplane client: unexpected status",
-				statusCode: http.StatusUnauthorized,
-				status:     "401 Unauthorized",
-				info: apierror.Info{
-					Code:    "certificate_required",
-					Type:    "invalid_request_error",
-					Message: "missing client certificate",
-				},
-			},
-			nil,
+	fetcher := &erroringFetcher{err: &APIStatusError{
+		prefix:     "controlplane client: unexpected status",
+		statusCode: http.StatusUnauthorized,
+		status:     "401 Unauthorized",
+		info: apierror.Info{
+			Code:    "certificate_required",
+			Type:    "invalid_request_error",
+			Message: "credential echoed by server",
 		},
-		cancel: cancel,
-	}
-	poller, err := NewPoller(queue, fetcher, logger, meterProvider.Meter("test"), 25*time.Millisecond, 0, time.Millisecond, 2*time.Millisecond)
+	}}
+	runner, err := NewPoller(queue, fetcher, logger, testMeterProvider.Meter("test"), time.Second, 0, 0, 0)
 	if err != nil {
 		t.Fatalf("new poller: %v", err)
 	}
 
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		poller.Run(ctx)
-	})
-	wg.Wait()
+	runner.(*poller).retrySleep = func(context.Context, time.Duration) bool { return false }
+	runner.Run(t.Context())
 
 	logs := output.String()
+	if strings.Contains(logs, "credential echoed by server") {
+		t.Fatal("poller logged the contents of a 401 response")
+	}
 	for _, want := range []string{
 		"status_code=401",
 		"status=\"401 Unauthorized\"",

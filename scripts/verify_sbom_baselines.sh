@@ -127,6 +127,15 @@ for name in sorted(document_names):
         fail(f"SBOM baseline document is not valid JSON: {name}: {exc}")
     if not isinstance(document, dict) or document.get("spdxVersion") != "SPDX-2.3":
         fail(f"SBOM baseline document is not SPDX 2.3: {name}")
+    packages = document.get("packages", [])
+    locators = {
+        ref.get("referenceLocator", "")
+        for package in packages if isinstance(package, dict)
+        for ref in package.get("externalRefs", []) if isinstance(ref, dict)
+    }
+    for dependency in ("github.com/spf13/pflag", "github.com/aws/aws-sdk-go-v2"):
+        if not any(locator.startswith("pkg:golang/" + dependency + "@") for locator in locators if isinstance(locator, str)):
+            fail(f"SBOM baseline document is missing expected Go dependency {dependency}: {name}")
 
 print(f"SBOM baseline manifest and {len(document_names)} SPDX documents: passed")
 PY

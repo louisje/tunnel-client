@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -718,7 +719,7 @@ func TestControlPlaneUsesProxy(t *testing.T) {
 		{
 			name: "integration unix socket bypasses proxy",
 			cfg:  explicitProxyConfig,
-			env:  map[string]string{tunnelIntegrationSocketEnv: "/tmp/tunnel-service.sock"},
+			env:  map[string]string{"TUNNEL_INTEGRATION_TUNNEL_SERVICE_SOCKET_PATH": "/tmp/tunnel-service.sock"},
 		},
 	}
 
@@ -1070,7 +1071,22 @@ func TestTunnelServiceClientPollAddsMitigationForTunnelServiceErrorCode(t *testi
 
 func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		minimum, serverMax uint16
+	}{
+		{"default", 0, tls.VersionTLS12},
+		{"require TLS 1.3", tls.VersionTLS13, tls.VersionTLS13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testControlPlaneMTLS(t, tc.minimum, tc.serverMax)
+		})
+	}
+}
 
+func testControlPlaneMTLS(t *testing.T, minimum, serverMax uint16) {
+	t.Helper()
 	const (
 		tunnelID = "tunnel_0123456789abcdef0123456789abcdef"
 		apiKey   = "test-api-key"
@@ -1087,6 +1103,7 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 			http.Error(w, "missing client certificate", http.StatusUnauthorized)
 			return
 		}
+		assert.Equal(t, serverMax, r.TLS.Version)
 		if got := r.TLS.PeerCertificates[0].Subject.CommonName; got != "control-plane-client" {
 			http.Error(w, "unexpected client certificate", http.StatusUnauthorized)
 			return
@@ -1120,6 +1137,7 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    material.caPool,
 		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   serverMax,
 	}
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -1130,6 +1148,7 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 		APIKey:            apiKey,
 		PollTimeout:       time.Second,
 		ClientCertificate: material.clientCertificate,
+		TLSPolicy:         tlsconfig.Policy{MinVersion: minimum},
 	}, &tlsconfig.Bundle{RootCAs: material.caPool}, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
 	require.NoError(t, err)
 
@@ -1151,6 +1170,48 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 	require.Equal(t, 1, seenPath["/v1/tunnels/"+url.PathEscape(tunnelID)])
 	require.Equal(t, 1, seenPath["/v1/tunnels/"+url.PathEscape(tunnelID)+"/poll"])
 	require.Equal(t, 1, seenPath["/v1/tunnels/"+url.PathEscape(tunnelID)+"/response"])
+}
+
+func TestControlPlaneTLSMinimumCoversRuntimeAndManagedCredentials(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	newClient := func(minimum uint16) *TunnelServiceClient {
+		client, err := NewTunnelServiceClient(t.Context(), &config.ControlPlaneConfig{
+			BaseURL:   mustParseURL(t, server.URL),
+			TunnelID:  "test-tunnel",
+			APIKey:    "fixture-key",
+			TLSPolicy: tlsconfig.Policy{MinVersion: minimum},
+		}, &tlsconfig.Bundle{RootCAs: roots}, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+		require.NoError(t, err)
+		client.managedCloudflareRetryAttempts = 1
+		client.responseRetryAttempts = 1
+		return client
+	}
+
+	_, _, err := newClient(0).Poll(t.Context(), 1)
+	require.NoError(t, err, "the default transport should still negotiate TLS 1.2")
+	require.Equal(t, int32(1), requests.Load())
+
+	strict := newClient(tls.VersionTLS13)
+	_, _, err = strict.Poll(t.Context(), 1)
+	require.Error(t, err)
+	_, err = strict.FetchTunnelMetadata(t.Context())
+	require.Error(t, err)
+	ctx := tunnelctx.ContextWithChannel(tunnelctx.ContextWithShardToken(t.Context(), "fixture-shard"), types.DefaultChannel)
+	_, err = strict.PostResponse(ctx, "request", types.NewNotificationAck(types.DefaultChannel, http.StatusOK, http.Header{}))
+	require.Error(t, err)
+	_, err = strict.FetchManagedCloudflareTunnel(t.Context())
+	require.Error(t, err)
+	require.Equal(t, int32(1), requests.Load(), "no authenticated request should reach the TLS 1.2 peer under a 1.3 minimum")
 }
 
 func TestResidencyControlPlaneOperationsRejectRedirects(t *testing.T) {
@@ -2663,6 +2724,217 @@ func TestTunnelServiceClientUsesProxy(t *testing.T) {
 	case <-targetCalled:
 		t.Fatalf("expected target server not to be called directly")
 	default:
+	}
+}
+
+type idleCloseRecorder struct {
+	http.RoundTripper
+	closes int
+}
+
+func (r *idleCloseRecorder) CloseIdleConnections() { r.closes++ }
+
+func TestPollClosesIdleConnectionsOnlyOnRetryAfterWrittenTimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		written    bool
+		err        error
+		wantCloses int
+	}{
+		{"sent timeout", true, context.DeadlineExceeded, 1},
+		{"dial timeout", false, context.DeadlineExceeded, 0},
+		{"canceled", true, context.Canceled, 0},
+		{"disconnect", true, io.ErrUnexpectedEOF, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := newResponseRetryTestClient(t)
+			var polls, uploads int
+			transport := &idleCloseRecorder{RoundTripper: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					uploads++
+					return testHTTPResponse(req, http.StatusOK, nil), nil
+				}
+				polls++
+				if polls == 1 {
+					if tc.written {
+						httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+					}
+					return nil, tc.err
+				}
+				return testHTTPResponse(req, http.StatusNoContent, nil), nil
+			})}
+			client.client.Transport = transport
+			_, _, err := client.Poll(t.Context(), 1)
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, 1, polls)
+			_, err = client.PostResponse(responseContext(t.Context(), "shard", ""), "request",
+				types.NewNotificationAck(types.DefaultChannel, http.StatusOK, http.Header{}))
+			require.NoError(t, err)
+			require.Equal(t, 1, uploads)
+			require.Zero(t, transport.closes)
+			for range 2 {
+				_, _, err = client.Poll(t.Context(), 1)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantCloses, transport.closes)
+			}
+			require.Equal(t, 3, polls)
+			require.Equal(t, 1, uploads)
+		})
+	}
+}
+
+func TestRetiredPollConnectionsCloseAfterLastRequest(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	finish := make(chan struct{})
+	closed := make(chan string, 8)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Peer", r.RemoteAddr)
+		if r.Method == http.MethodPost {
+			w.(http.Flusher).Flush()
+			select {
+			case <-finish:
+				_, _ = io.WriteString(w, "ack")
+			case <-r.Context().Done():
+			}
+		}
+	}))
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case closed <- conn.RemoteAddr().String():
+			case <-ctx.Done():
+			}
+		}
+	}
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	defer cancel()
+
+	template := server.Client().Transport.(*http.Transport).Clone()
+	template.IdleConnTimeout = 0
+	client := &http.Client{Transport: newRecoveringTransport(template)}
+	defer client.CloseIdleConnections()
+	do := func(ctx context.Context, method string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, server.URL, nil)
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, 2, resp.ProtoMajor)
+		return resp
+	}
+	poll := func() (string, *connectionPool) {
+		t.Helper()
+		receipt := newResponseReceiptRecorder(time.Now)
+		resp := do(contextWithResponseReceiptRecorder(ctx, receipt), http.MethodGet)
+		require.NoError(t, resp.Body.Close())
+		return resp.Header.Get("Peer"), receipt.pool
+	}
+	expectClosed := func(addr string) {
+		t.Helper()
+		select {
+		case got := <-closed:
+			require.Equal(t, addr, got)
+		case <-ctx.Done():
+			t.Fatalf("retired connection %s stayed open", addr)
+		}
+	}
+
+	peer, pool := poll()
+	retire := func(uploadCtx context.Context) *http.Response {
+		t.Helper()
+		upload := do(uploadCtx, http.MethodPost)
+		require.Equal(t, peer, upload.Header.Get("Peer"))
+		old := pool
+		old.timedOut.Store(true)
+		peer, pool = poll()
+		require.NotEqual(t, upload.Header.Get("Peer"), peer)
+
+		// A late timeout from that same peer must spare the healthy pool.
+		old.timedOut.Store(true)
+		reused, _ := poll()
+		require.Equal(t, peer, reused)
+		return upload
+	}
+
+	pending := retire(ctx)
+	uploadCtx, cancelUpload := context.WithCancel(ctx)
+	defer cancelUpload()
+	canceled := retire(uploadCtx)
+	require.NotEqual(t, pending.Header.Get("Peer"), peer)
+	cancelUpload()
+	expectClosed(canceled.Header.Get("Peer"))
+	_ = canceled.Body.Close()
+
+	close(finish)
+	ack, err := io.ReadAll(pending.Body)
+	require.NoError(t, err)
+	require.Equal(t, "ack", string(ack))
+	require.NoError(t, pending.Body.Close())
+	expectClosed(pending.Header.Get("Peer"))
+}
+
+func TestRetiredPollPoolCancelsPendingDial(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		uploadExpiresBeforeRetry bool
+	}{
+		{"upload deadline before retry", true},
+		{"upload deadline after retry", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var uploadDial context.Context
+				retryDialErr := errors.New("retry dial")
+				transport := newRecoveringTransport(&http.Transport{
+					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+						if uploadDial != nil {
+							return nil, retryDialErr
+						}
+						uploadDial = ctx
+						<-ctx.Done()
+						return nil, ctx.Err()
+					},
+				})
+				old := transport.current
+				defer old.transport.CloseIdleConnections() // Unblock the fake dial if the test fails.
+				client := newResponseRetryTestClient(t)
+				client.client.Transport = transport
+
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				uploadDone := make(chan error, 1)
+				go func() {
+					_, err := client.PostResponse(responseContext(ctx, "shard", ""), "request",
+						types.NewNotificationAck(types.DefaultChannel, http.StatusOK, http.Header{}))
+					uploadDone <- err
+				}()
+				synctest.Wait()
+				require.NotNil(t, uploadDial)
+				if tc.uploadExpiresBeforeRetry {
+					<-ctx.Done()
+					synctest.Wait()
+				}
+				require.NoError(t, uploadDial.Err(), "the current pool can still reuse the dial")
+
+				old.timedOut.Store(true)
+				_, _, err := client.Poll(t.Context(), 1)
+				require.ErrorIs(t, err, retryDialErr)
+				synctest.Wait()
+				if !tc.uploadExpiresBeforeRetry {
+					require.NoError(t, uploadDial.Err(), "the upload is still waiting for the dial")
+				}
+				require.ErrorIs(t, <-uploadDone, context.DeadlineExceeded)
+				synctest.Wait()
+				require.ErrorIs(t, uploadDial.Err(), context.Canceled, "dial outlived the drained pool")
+			})
+		})
 	}
 }
 

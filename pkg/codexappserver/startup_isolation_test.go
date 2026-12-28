@@ -110,12 +110,13 @@ func TestBridgeStopReapsLateChild(t *testing.T) {
 	defer unblock()
 	executable, err := os.Executable()
 	require.NoError(t, err)
+	// Resolve the helper before exec.Command; replacing Path later leaves Cmd.Err
+	// set when the default codex or zsh executable is absent.
+	b.cfg = commandConfig{command: executable, args: []string{"-test.run=^TestBridgeDelayedStartChild$"}, cwd: t.TempDir()}
 	child := make(chan *exec.Cmd, 1)
 	b.startCommand = func(cmd *exec.Cmd) error {
 		close(entered)
 		<-release
-		cmd.Path = executable
-		cmd.Args = []string{executable, "-test.run=^TestBridgeDelayedStartChild$"}
 		cmd.Env = append(cmd.Env, "CODEX_STARTUP_ISOLATION_CHILD=1")
 		err := cmd.Start()
 		if err == nil {

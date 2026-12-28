@@ -41,7 +41,6 @@ import (
 
 const (
 	maxControlPlaneErrorBodySize          = 64 * 1024
-	tunnelIntegrationSocketEnv            = "TUNNEL_INTEGRATION_TUNNEL_SERVICE_SOCKET_PATH"
 	defaultResponseRetryAttempts          = 3
 	defaultManagedCloudflareRetryAttempts = 3
 	// The default tunnel-service route clamps requested poll waits below five
@@ -65,7 +64,6 @@ type TunnelServiceClient struct {
 	metadataEndpoint               *url.URL
 	managedCloudflareEndpoint      *url.URL
 	logger                         *slog.Logger
-	tunnelID                       types.TunnelID
 	userAgent                      string
 	pollTimeout                    time.Duration
 	initialPollTimeout             time.Duration
@@ -73,6 +71,7 @@ type TunnelServiceClient struct {
 	usesProxy                      bool
 	learnedProxyPollTimeout        atomic.Int64
 	initialPollStarted             atomic.Bool
+	closeIdleBeforePoll            atomic.Bool
 	pollChannels                   []types.Channel
 	pollChannelsConfigured         bool
 	now                            func() time.Time
@@ -164,7 +163,6 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 		metadataEndpoint:               endpoint(""),
 		managedCloudflareEndpoint:      endpoint("/cloudflare/runtime"),
 		logger:                         logger,
-		tunnelID:                       cfg.TunnelID,
 		userAgent:                      version.UserAgent,
 		pollTimeout:                    pollTimeout,
 		initialPollTimeout:             cfg.InitialPollTimeoutOrDefault(),
@@ -187,7 +185,6 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 		client.secretClient.CheckRedirect = stopRedirect
 	}
 	logger.InfoContext(ctx, "TunnelServiceClient created",
-		slog.String("tunnel_id", client.tunnelID.String()),
 		slog.Int64("poll_timeout_ms", pollTimeoutMilliseconds(pollTimeout)),
 		slog.Int64("poll_deadline_guardrail_ms", pollGuardrail.Milliseconds()),
 		slog.Int64("poll_deadline_ms", pollDeadline.Milliseconds()),
@@ -198,13 +195,8 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 }
 
 func controlPlaneUsesProxy(cfg *runtimeconfig.ControlPlaneConfig, proxyFromEnvironment func(*http.Request) (*url.URL, error), lookupEnv func(string) (string, bool)) bool {
-	if cfg == nil || cfg.BaseURL == nil || cfg.UnixSocketPath != "" {
+	if cfg == nil || cfg.BaseURL == nil || controlplane.UnixSocketPath(cfg, lookupEnv) != "" {
 		return false
-	}
-	if lookupEnv != nil {
-		if socketPath, ok := lookupEnv(tunnelIntegrationSocketEnv); ok && socketPath != "" {
-			return false
-		}
 	}
 	if cfg.HTTPProxy != nil {
 		return true
@@ -526,28 +518,28 @@ func newSecretAPIStatusError(prefix string, resp *http.Response, now time.Time) 
 }
 
 func buildControlPlaneHTTPTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider otelmetric.MeterProvider) (http.RoundTripper, error) {
-	return buildControlPlaneHTTPTransportWithLogging(
+	return buildControlPlaneTransport(
 		cfg,
 		tlsBundle,
 		logger,
 		loggingCfg,
 		meterProvider,
-		true,
+		false,
 	)
 }
 
 func buildSecretControlPlaneHTTPTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, meterProvider otelmetric.MeterProvider) (http.RoundTripper, error) {
-	return buildControlPlaneHTTPTransportWithLogging(
+	return buildControlPlaneTransport(
 		cfg,
 		tlsBundle,
 		logger,
 		nil,
 		meterProvider,
-		false,
+		true,
 	)
 }
 
-func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider otelmetric.MeterProvider, includeRawHTTPLogging bool) (http.RoundTripper, error) {
+func buildControlPlaneTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider otelmetric.MeterProvider, secret bool) (http.RoundTripper, error) {
 	// Order matters (outermost to innermost):
 	//   1. Control-plane round tripper applies auth headers before anything else.
 	//   2. Optional logging wraps otel instrumentation so dumps include the final headers.
@@ -558,26 +550,21 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 	if err != nil {
 		return nil, fmt.Errorf("controlplane client: %w", err)
 	}
-	base, err := tctransport.CloneDefaultWithBundle(tlsBundle)
+	base, err := controlplane.NewHTTPTransport(cfg, tlsBundle)
 	if err != nil {
 		return nil, fmt.Errorf("controlplane client: %w", err)
 	}
-	base, err = tctransport.ApplyClientCertificate(base, cfg.ClientCertificate)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane client: %w", err)
+	var pool idleConnectionCloser
+	if owned, ok := base.(*http.Transport); ok {
+		pool = owned
+		// Leave connection lifetimes to caller-supplied TLS dialers and
+		// protocol handlers. The secret client never polls.
+		if !secret && owned.DialTLSContext == nil && owned.DialTLS == nil && len(owned.TLSNextProto) == 0 {
+			recovering := newRecoveringTransport(owned)
+			base, pool = recovering, recovering
+		}
 	}
-	base, err = tctransport.ApplyProxy(base, cfg.HTTPProxy)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane client: %w", err)
-	}
-	socketPath := cfg.UnixSocketPath
-	if socketPath == "" {
-		socketPath = os.Getenv(tunnelIntegrationSocketEnv)
-	}
-	base, err = tctransport.ApplyUnixSocketPath(base, socketPath)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane client: %w", err)
-	}
+	base = tctransport.ObserveTLS(base, cfg.TLSPolicy, "control_plane", logger, meterProvider)
 	base = newResponseReceiptRoundTripper(base)
 	base = tcmetrics.WithHTTPClientMetricAttributes(base)
 	instrumentationOptions := []otelhttp.Option{otelhttp.WithMeterProvider(meterProvider)}
@@ -591,11 +578,11 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 	// A poll body can contain rich-header credentials, and the response body
 	// can contain results from the same invocation. Exclude both directions
 	// from raw capture even when the operator enables unsafe HTTP debugging.
-	if includeRawHTTPLogging && !cfg.SuppressRawHTTPLogging && cfg.TokenProvider == nil {
+	if !secret && !cfg.SuppressRawHTTPLogging && cfg.TokenProvider == nil {
 		base = tclog.NewRoundTripper(base, logger, loggingCfg, tclog.ComponentControlPlane)
 	}
 
-	return newControlPlaneRoundTripper(
+	transport := newControlPlaneRoundTripper(
 		base,
 		cfg.BearerToken,
 		version.UserAgent,
@@ -604,7 +591,9 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 		extraHeaders,
 		logger,
 		cfg.TraceContextEnabled,
-	), nil
+	)
+	transport.pool = pool
+	return transport, nil
 }
 
 func stopRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -874,6 +863,9 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
+	if c.closeIdleBeforePoll.Swap(false) {
+		c.client.CloseIdleConnections()
+	}
 	attempt := c.routing.snapshot()
 
 	// Keep any learned proxy-specific deadline scoped to polls. The shared HTTP
@@ -927,6 +919,13 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 	if err != nil {
 		if writtenAt := pollWrittenAt.Load(); writtenAt != nil {
 			_, receivedHeaders := receipt.value()
+			if !receivedHeaders && errors.Is(err, context.DeadlineExceeded) {
+				if receipt.pool != nil {
+					receipt.pool.timedOut.Store(true)
+				} else {
+					c.closeIdleBeforePoll.Store(true)
+				}
+			}
 			c.maybeLearnProxyPollTimeout(
 				ctx,
 				pollCtx,

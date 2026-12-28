@@ -4,6 +4,17 @@
 
 ## Planned
 
+### US — Upstream synchronization (local verification complete 2026-12-28)
+- [x] US0 Revalidate clean master, upstream tip and merge base; review [integration plan](docs/upstream-sync-2026-12-28.md).
+- [x] US1 Preserve upstream ancestry; integrate OpenAPI, version, documentation and SBOM contracts.
+- [x] US2 Cloudflared listener ownership and Python runfiles portability.
+- [x] US3 HTTP/2 poll connection-pool recovery and cancellation.
+- [x] US4 HTTP 401 backoff, restart persistence and credential-safe logging.
+- [x] US5 Scoped TLS policy, transport wiring, configuration provenance and Doctor.
+- [x] US6 STDIO initialization, generation, identity, deadline and forwarding-mode compatibility.
+- [x] US7 Build, vet, full regression, race and cross-project E2E; document platform gates and final diff. Production NO-GO until separately authorized.
+
+
 ### Personal Production (Louis approved 2026-12-26 19:20)
 - [x] PP-1a native STDIO child credential isolation and Windows/MSYS2 targeted and two-package regression; deployed via exact de63a57; actual credential migration/least-privilege isolation deferred (not verified).
 - [ ] PP-1 least-privilege service identity and private profile credential provisioning/rotation; dependency/advisory review.

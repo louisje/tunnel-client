@@ -1,6 +1,7 @@
 package runtimeconfig
 
 import (
+	"crypto/tls"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,45 @@ func TestEffectiveConfigAuthority(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TLS policy is part of the pinned consumer contract.
+func TestEffectiveConfigTLSPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		args                 []string
+		env                  map[string]string
+		min                  uint16
+		source, global, warn string
+	}{
+		{name: "default"},
+		{name: "global", args: []string{"--tls-min-version=1.2", "--tls-warn-below=1.3"}, min: tls.VersionTLS12, source: "cli", global: "cli", warn: "cli"},
+		{name: "scoped", env: map[string]string{"MCP_TLS_MIN_VERSION": "1.3"}, min: tls.VersionTLS13, source: "environment"},
+		{name: "profile", args: []string{"--profile-file", writeRuntimeConfig(t, "tls_min_version: '1.2'\nmcp:\n  tls_min_version: '1.3'\n")}, env: map[string]string{"MCP_TLS_MIN_VERSION": "1.2"}, min: tls.VersionTLS13, source: "profile", global: "profile"},
+		{name: "flag over profile", args: []string{"--profile-file", writeRuntimeConfig(t, "mcp:\n  tls_min_version: '1.3'\n"), "--mcp.tls-min-version=1.2"}, min: tls.VersionTLS12, source: "cli"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{"CONTROL_PLANE_TUNNEL_ID": testTunnelID, "CONTROL_PLANE_API_KEY": testAPIKey, "MCP_COMMAND": "echo"}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			c, err := Load(tc.args, FlavorRuntime, lookupEnvMap(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := c.Runtime.EffectiveConfig
+			if r.TLSMinVersion != tc.min || r.TLSMinSource != tc.source || r.TLSGlobalSource != tc.global || r.TLSWarnSource != tc.warn {
+				t.Fatalf("unexpected TLS evidence: %+v", r)
+			}
+			if err := c.Runtime.ValidateEffectiveConfig(c.MCP, FlavorRuntime); err != nil {
+				t.Fatal(err)
+			}
+			changed := c.MCP
+			changed.TLSPolicy.WarnBelow = tls.VersionTLS12
+			if err := c.Runtime.ValidateEffectiveConfig(changed, FlavorRuntime); err == nil {
+				t.Fatal("TLS policy mutation accepted")
+			}
+		})
 	}
 }

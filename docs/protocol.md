@@ -344,11 +344,12 @@ client must not assume the requested duration is exact.
 `limit` controls only the requested poll batch size. It is not an execution
 concurrency limit; each client chooses its own bounded concurrency.
 
-Start polling without `X-Tunnel-Shard-Token`. On any `204` or successfully
-decoded `200`, a valid value of this header replaces the in-memory polling
+Start polling without `X-Tunnel-Shard-Token`. The service returns a fresh
+header on every `204` and `200`. On a `204` or successfully decoded `200`,
+a valid value of this header replaces the in-memory polling
 hint for the exact tunnel ID, endpoint and residency. Echo the opaque value
 unchanged on subsequent polls. Missing, repeated or malformed headers leave
-the cached hint unchanged. The service decides when to renew a hint.
+the cached hint unchanged. Older services may omit the header.
 
 On a validated `409 wrong_cluster` correction, apply the correction and
 retry after backoff. Repeated corrections or destination failures can
@@ -372,6 +373,7 @@ contains a JSON envelope:
       "created_at": "2026-01-01T00:00:00Z",
       "response_timeout": "30s",
       "headers": {
+        "MCP-Protocol-Version": ["2025-11-25"],
         "Mcp-Session-Id": ["session_123"]
       },
       "jsonrpc": {
@@ -514,7 +516,7 @@ every progress notification, completion and retry, even when another command
 refreshes routing. Never substitute a polling hint for a missing command token.
 `X-Client-Request-Id` is optional diagnostic correlation when the client has one.
 
-An HTTP `200` from `POST /response` may carry one `X-Tunnel-Shard-Token` in
+An HTTP `200` from `POST /response` carries one fresh `X-Tunnel-Shard-Token` in
 its **response headers**. Only learn a hint for a command tied to an eligible
 poll on this client. Apply the [poll hint rules](routing-correction.md) for
 subsequent polls. Ignore headers on other statuses, including `404`. A missing,
@@ -778,6 +780,11 @@ and validated upstream parent handoff and service queue/poll carrier support.
   excessive values, and never wait past cancellation or the command deadline.
 - Treat `401` and `403` as authentication or authorization failures that need
   operator action instead of a tight retry loop.
+  For poll `401` responses, the Go client waits 30 seconds, then 1, 2, 4,
+  and finally 5 minutes per retry. It applies a valid `Retry-After` as a
+  minimum (capped at 1 minute), then adds up to 10 seconds of jitter.
+  A successful poll (`200` or `204`) resets this delay. After replacing a
+  static API key, restart the client to use it immediately.
 - A response POST can return `404` when the request has already been fulfilled
   or is no longer pending. Treat that command as terminal and do not replay
   the MCP operation.

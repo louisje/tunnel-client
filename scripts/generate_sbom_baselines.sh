@@ -191,7 +191,15 @@ if [[ -z "${documents_dir}" ]]; then
     die "Syft must report version ${SYFT_VERSION}"
 fi
 
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/tunnel-client-sbom-baselines.XXXXXX")"
+# Syft excludes virtual filesystems such as /dev/shm even when used as
+# TMPDIR. Stage on a regular filesystem so binary dependency cataloging runs.
+staging_parent="${SBOM_STAGING_DIR:-${TMPDIR:-/tmp}}"
+staging_parent="$(cd "${staging_parent}" && pwd -P)"
+if [[ "${staging_parent}" == /dev/* ]]; then
+  [[ -z "${SBOM_STAGING_DIR:-}" ]] || die "SBOM_STAGING_DIR must be outside /dev"
+  staging_parent="/tmp"
+fi
+tmp_dir="$(mktemp -d "${staging_parent}/tunnel-client-sbom-baselines.XXXXXX")"
 trap 'rm -rf "${tmp_dir}"' EXIT
 generated_dir="${tmp_dir}/generated"
 stable_root_base="${tmp_dir}/stable-root"
@@ -461,6 +469,13 @@ runtime_cloudflared = go_purl_names(
     document("tunnel-client-runtime-cloudflared.spdx.json")
 )
 approved_companion = report_dependencies(companion_report)
+
+# A scanner can silently omit binaries when the staging root is excluded.
+# Subset checks alone accept three empty inventories, so require a dependency
+# shared by all supported flavors before comparing them.
+for flavor, names in (("client", client), ("runtime", runtime), ("runtime-cloudflared", runtime_cloudflared)):
+    if "github.com/spf13/pflag" not in names or "github.com/aws/aws-sdk-go-v2" not in names:
+        raise SystemExit(f"{flavor} SBOM is missing expected Go dependencies")
 
 if not runtime <= client:
     missing = ", ".join(sorted(runtime - client))
