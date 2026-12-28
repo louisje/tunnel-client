@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.uber.org/fx"
 
@@ -78,6 +79,11 @@ var errStdioChildRestarting = errors.New("mcpclient: stdio MCP command is restar
 type stdioGenerationConnection struct {
 	mcp.Connection
 	generation uint64
+	mode       string
+}
+
+func (c *stdioGenerationConnection) Write(ctx context.Context, msg jsonrpc.Message) error {
+	return c.Connection.Write(ctx, withStdioInitializeMode(msg, c.mode))
 }
 
 func (c *stdioGenerationConnection) physicalGeneration() (uint64, bool) {
@@ -189,7 +195,11 @@ func (t *stdioCommandTransport) connectOwned(ctx context.Context, owner *multipl
 		_ = conn.Close()
 		return nil, errStdioChildRestarting
 	}
-	return &stdioGenerationConnection{Connection: conn, generation: generation}, nil
+	mode := "serialized"
+	if owner != nil {
+		mode = "multiplexed"
+	}
+	return &stdioGenerationConnection{Connection: conn, generation: generation, mode: mode}, nil
 }
 
 func (t *stdioCommandTransport) Generation() uint64 {

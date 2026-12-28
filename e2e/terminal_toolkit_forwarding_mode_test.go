@@ -80,7 +80,7 @@ func TestHarnessStdioToBuiltTerminalToolkitSystemInfo(t *testing.T) {
 							}
 							require.NoError(tb, json.Unmarshal([]byte(envelope.Result.Content[0].Text), &info))
 							require.Equal(tb, mode, info.MCP.StdioForwardingMode)
-							require.Equal(tb, "request-metadata", info.MCP.ModeSource)
+							require.Equal(tb, "initialize-metadata", info.MCP.ModeSource)
 						},
 					}},
 				}

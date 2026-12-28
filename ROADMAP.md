@@ -26,7 +26,7 @@
 
 ### MCP forwarding mode observability（本機實作與串接驗收通過）
 
-- [x] 由 Tunnel Client 在既有 request metadata／deadline propagation 傳遞層，填入當前 STDIO router 實際生效的 `serialized` / `multiplexed` 模式（以命名空間隔離，非未生效的 YAML 值、不用環境變數）。Terminal Toolkit `systemInfo()` 從當前請求／連線 context 回報該模式；缺少上游 hint、非 STDIO 或未知值時回報 `unknown`，不得推測。`modeSource` 明確標示 request-metadata 或 unavailable；診斷 hint 不構成授權、認證或防偽保證。多路連線及共用 Server 不得互相污染；避免覆寫或延長既有 deadline，不記錄憑證或原始請求內容。
+- [x] Tunnel Client 在實體 STDIO initialize 傳遞有效 forwarding mode；Toolkit 依連線保存並支援舊版 request metadata fallback。模式為診斷資訊，不能作為授權依據。
 - [x] Windows 本機驗收：Tunnel 真實 STDIO 選擇 default/serialized/multiplexed；Toolkit standard/CodeMode（direct/shared proxy）並行隔離、缺少／未知值及 deadline 單元；兩案實際串接 end-to-end 4/4 PASS（兩種模式 × standard/codemode）。
 - [ ] 其餘驗收：真實部署後的長短請求／重連、跨平台及完整 Windows 回歸；不重啟現行服務，未通過項維持 DEFERRED。
 

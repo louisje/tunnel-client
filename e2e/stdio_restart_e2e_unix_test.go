@@ -181,6 +181,7 @@ func runStdioRestartScenario(t *testing.T, mode string, pending ...bool) {
 		"MOCK_MCP_EXIT_GATE_PIPE=" + exitPipe,
 		"MOCK_MCP_STARTUP_PIPE=" + startupPipe,
 		"MOCK_MCP_MESSAGE_LOG=" + messageLog,
+		"MOCK_MCP_RAW_MESSAGE_LOG=" + filepath.Join(dir, "raw.jsonl"),
 		"MOCK_MCP_INVOCATION_LOG=" + invocationLog,
 	}, mockmcpserver.StdioServerCommand(t)...)
 	if physicalOversize {
@@ -254,6 +255,28 @@ func runStdioRestartScenario(t *testing.T, mode string, pending ...bool) {
 	}
 	if got, want := string(messages), "initialize\nnotifications/initialized\ntools/call\ninitialize\nnotifications/initialized\ntools/call\n"; got != want {
 		t.Fatalf("stdio messages across both children = %q, want %q", got, want)
+	}
+	if mode == "multiplexed" {
+		raw, err := os.ReadFile(filepath.Join(dir, "raw.jsonl"))
+		require.NoError(t, err)
+		initializes := 0
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var msg struct {
+				Method string `json:"method"`
+				Params struct {
+					Meta map[string]json.RawMessage `json:"_meta"`
+				} `json:"params"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &msg))
+			switch msg.Method {
+			case "initialize":
+				initializes++
+				require.JSONEq(t, `"multiplexed"`, string(msg.Params.Meta["terminal-toolkit/stdioForwardingMode"]))
+			case "tools/call":
+				require.NotContains(t, msg.Params.Meta, "terminal-toolkit/stdioForwardingMode")
+			}
+		}
+		require.Equal(t, 2, initializes)
 	}
 	invocations, err := os.ReadFile(invocationLog)
 	if err != nil {

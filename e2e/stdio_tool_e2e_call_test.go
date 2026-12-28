@@ -48,10 +48,7 @@ func TestHarnessStdioLegacyDiscoveryFallbackAcrossReconnects(t *testing.T) {
 				payload, err := json.Marshal(request)
 				require.NoError(t, err)
 				wantPayload := payload
-				if method == "tools/call" {
-					// The dispatcher attaches its selected effective STDIO mode;
-					// upstream command bytes remain unmodified. Preserve exact
-					// downstream assertions across reconnects for all other fields.
+				if method == "initialize" {
 					var expected map[string]any
 					require.NoError(t, json.Unmarshal(payload, &expected))
 					expected["params"].(map[string]any)["_meta"] = map[string]any{"terminal-toolkit/stdioForwardingMode": "serialized"}
@@ -723,18 +720,27 @@ func TestHarnessStdioRealFxModeSelection(t *testing.T) {
 				}
 				var envelope map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal([]byte(line), &envelope))
+				if string(envelope["method"]) == `"initialize"` {
+					var init struct {
+						Params struct {
+							Meta map[string]json.RawMessage `json:"_meta"`
+						} `json:"params"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(line), &init))
+					wantMode := mode
+					if wantMode == "" {
+						wantMode = "serialized"
+					}
+					var gotMode string
+					require.NoError(t, json.Unmarshal(init.Params.Meta["terminal-toolkit/stdioForwardingMode"], &gotMode))
+					require.Equal(t, wantMode, gotMode)
+				}
 				if string(envelope["method"]) != `"tools/call"` {
 					continue
 				}
 				require.NoError(t, json.Unmarshal([]byte(line), &request))
 				calls++
-				wantMode := mode
-				if wantMode == "" {
-					wantMode = "serialized"
-				}
-				var gotMode string
-				require.NoError(t, json.Unmarshal(request.Params.Meta["terminal-toolkit/stdioForwardingMode"], &gotMode))
-				require.Equal(t, wantMode, gotMode)
+				require.NotContains(t, request.Params.Meta, "terminal-toolkit/stdioForwardingMode")
 				if mode == "multiplexed" {
 					require.True(t, strings.HasPrefix(request.ID, "mux-"), request.ID)
 				} else {

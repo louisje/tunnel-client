@@ -139,12 +139,11 @@ type channelFeatures struct {
 }
 
 type channelConfig struct {
-	transport           mcpclient.ForwardingTransport
-	transportKind       runtimeconfig.MCPTransportKind
-	stdioForwardingMode string
-	features            channelFeatures
-	priority            int
-	routable            func() bool
+	transport     mcpclient.ForwardingTransport
+	transportKind runtimeconfig.MCPTransportKind
+	features      channelFeatures
+	priority      int
+	routable      func() bool
 }
 
 func (c channelConfig) isRoutable() bool {
@@ -240,9 +239,8 @@ func NewProcessor(p processorParams) (Processor, error) {
 		}
 
 		channels[channelName] = channelConfig{
-			transport:           binding.Transport,
-			transportKind:       binding.TransportKind,
-			stdioForwardingMode: binding.StdioForwardingMode,
+			transport:     binding.Transport,
+			transportKind: binding.TransportKind,
 			features: channelFeatures{
 				supportsMCP:                binding.SupportsMCP,
 				supportsOAuth:              binding.SupportsOAuth,
@@ -658,11 +656,6 @@ func (p *mcpProcessor) processJsonRpcCommand(ctx context.Context, logger *slog.L
 			req = forwardResponseDeadline(req, deadline, cmd.PolledAt())
 		}
 	}
-	mode := ""
-	if channelCfg.transportKind == runtimeconfig.MCPTransportStdio {
-		mode = channelCfg.stdioForwardingMode
-	}
-	req = forwardStdioForwardingMode(req, mode)
 	p.logMCPMessage(ctx, logger, "outbound", channel, req, "", 0)
 	writeResult, err := conn.Write(ctx, headers, req)
 	defer writeResult.PreservedError.Release()
