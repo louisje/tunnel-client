@@ -13,6 +13,8 @@
 - [x] US5 Scoped TLS policy, transport wiring, configuration provenance and Doctor.
 - [x] US6 STDIO initialization, generation, identity, deadline and forwarding-mode compatibility.
 - [x] US7 Build, vet, full regression, race and cross-project E2E; document platform gates and final diff. Production NO-GO until separately authorized.
+- [x] Proxy reattach timing review and focused Linux race/real-process tests. Shared Harpoon sessions are isolated; old-generation STDIO connections are fenced. Keep close/connect ordering under observation.
+- [ ] Windows native acceptance on exact merge commit `359a234` using MSYS2/Windows, covering session replacement, cancellation, readiness, child ownership and shutdown. GitHub Actions acceptance is skipped; macOS is outside this acceptance gate. Production remains NO-GO.
 
 
 ### Personal Production (Louis approved 2026-12-26 19:20)

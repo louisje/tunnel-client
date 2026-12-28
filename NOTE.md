@@ -4,11 +4,12 @@
 
 ## In Progress
 
-- 2026-12-28 Upstream Sync: US0–US7 local integration and verification complete. Refreshed refs matched local 7a18f95 / upstream 3d5bdb3, base 72a7169, 88/14. Master has an uncommitted merge with MERGE_HEAD 3d5bdb3; three conflicts resolved. No branch, worktree, commit, push or service restart.
+- 2026-12-28 Upstream Sync merged and pushed as `359a234` on master, parents `7a18f95` and `3d5bdb3`. Upstream ahead/behind 89/0. Production remains NO-GO.
 - Retained local profile precedence, parent credential isolation and STDIO contracts. Pinned MCP TLS policy and provenance in the effective configuration record with mutation tests. Fixed the late-child test's executable lookup; ten consecutive runs passed.
 - Build, vet, full Go tests and targeted race tests passed on Linux AMD64. Isolated Terminal Toolkit E2E passed for serialized/multiplexed and standard/codemode. Full test/race execution 41e474ed-295a-4d55-8795-11f5e23b100b.
 - Rebuilt three SBOM baselines across six platforms. A virtual /dev staging path caused Syft to omit Go packages on the first attempt; those outputs were discarded. Added dependency inventory guards, a negative fixture and regular-filesystem staging fallback. Reproducibility check passed in execution 662b69db-eaa7-4b8b-a8a1-3eeba19331d9. SPDX package counts are 821/409/821 for client/runtime/runtime-cloudflared. Manifest SHA-256 187a131ecde412839bbd916b786c38bc1022a35e8134d64631603cb687947af5.
-- Reviewed reserved STDIO mode metadata and Harpoon session cancellation registration ordering. Existing behavior retained; proxy reattach ordering remains a follow-up review risk. Native Windows/macOS acceptance and production deployment remain deferred. Production NO-GO pending separate authorization.
+- Proxy reattach review: upstream `3d5bdb3` and local `359a234` share the same shared-connection and Harpoon in-memory implementation. Harpoon publishes session cancellation ownership before exposing the client connection. Initialize replacement connects the new isolated session before closing the old one; dispatcher serializes logical Harpoon lifecycles. STDIO generation checks reject stale connections and late closes. No defect reproduced in scoped tests. The ordering depends on isolated sessions and serialization.
+- Linux AMD64 focused race tests passed three runs for shared/STDIO generation, cancellation, replacement, Harpoon reconnect and dispatcher cancellation. Real-process STDIO restart/pending/oversized E2E passed. Windows native acceptance on `359a234` remains open. Skip GitHub Actions acceptance; macOS is outside this gate. No functional code changes or service restarts. Production NO-GO pending separate authorization.
 
 
 
