@@ -30,6 +30,13 @@
 - [x] Windows 本機驗收：Tunnel 真實 STDIO 選擇 default/serialized/multiplexed；Toolkit standard/CodeMode（direct/shared proxy）並行隔離、缺少／未知值及 deadline 單元；兩案實際串接 end-to-end 4/4 PASS（兩種模式 × standard/codemode）。
 - [ ] 其餘驗收：真實部署後的長短請求／重連、跨平台及完整 Windows 回歸；不重啟現行服務，未通過項維持 DEFERRED。
 
+### MM — Modern MCP integration（設計階段）
+
+- [ ] MM0 核對上游 Go SDK／self-contained routing／health observation；保留 caller-owned Legacy fallback。
+- [ ] MM3 與 Toolkit 確認不依賴 initialize/discover 的 forwarding-mode 診斷契約。
+- [ ] MM5 跨專案驗收：Modern 有／無 discovery、Legacy fallback、兩種 STDIO mode、重連／世代重啟、deadline／identity／race；不合成握手、不改 scheduler。
+- [ ] MM6–MM7 平台與真實 Client 驗收、opt-in 與回退。主設計見 Terminal Toolkit docs/modern-mcp-design.md；不代表已支援全部 Modern 功能。
+
 ### W Windows AMD64 / MSYS2 原生驗收（已啟動）
 
 - [x] W1 原生工具鏈、CLI/Runtime、搜尋與 VFS、Windows build/回歸本機通過。Tunnel native Go 64 test packages PASS／13 no tests／0 FAIL；Toolkit W2 package-bound native npm 278 tests／268 PASS／10 existing SKIP／0 FAIL；先前失敗原始證據保留。見 NOTE。
