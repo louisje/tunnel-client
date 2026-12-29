@@ -1,6 +1,6 @@
 # Upstream synchronization — 2026-12-28
 
-Status: integration in progress with an uncommitted merge. See NOTE.md for current verification results and remaining gates.
+Status: integration merged as `359a234`, handoff at `dcc3e45`. Windows scoped native acceptance passed after test-only readiness and cleanup barrier fixes. See upstream-personal-use-closure.md for the final scope.
 Scope: Tunnel Client master only. Terminal Toolkit is an unchanged cross-project E2E target. Modern MCP MM0–MM7 is deferred.
 
 ## Baseline and evidence
@@ -57,4 +57,4 @@ acceptance remains deferred. No production deployment was performed.
 
 US0 refresh refs and verify clean baseline (handoff docs may be the only pending changes; preserve them). US1 preserve full upstream ancestry, review routing contracts and release metadata. US2 verify listener ownership, Unix FD handoff, Windows fallback and runfiles. US3 verify HTTP/2 timeout, active upload, retired pool, late dial and cancellation. US4 verify 401 backoff/jitter, restart wait and redaction. US5 integrate TLS global/scoped minimums, warnings, Unix socket, proxy, mTLS, OAuth origin and configuration provenance. US6 retain serialized default, experimental multiplexed, physical initialize mode, repeated initialize identity, deadline propagation, cancellation, response preservation, generation restart, credential isolation and Windows process containment. Audit reserved mode metadata handling and proxy reattach ordering as existing follow-up risks; do not silently expand scope. US7 build/vet/full Go tests/race, targeted cross-project E2E, document evidence and deferred native platform gates. Preserve existing test timeouts and release evidence. No claim of Modern MCP conformance.
 
-Use default execute timeout. No new branch/worktree or force push. Do not commit, push or restart production services without separate approval. Production NO-GO for this candidate; preserve current deployment. If Toolkit changes are needed, stop and request scope approval. Record actual merge strategy and results in NOTE/ROADMAP. No implementation or tests executed during this assessment.
+Use default execute timeout. No new branch/worktree or force push. Do not commit, push or restart production services without separate approval. Production NO-GO for this candidate; preserve current deployment. If Toolkit changes are needed, stop and request scope approval. Record actual merge strategy and results in NOTE/ROADMAP. Windows native build and vet passed at `dcc3e45`. Descendant readiness and shutdown deadline fixtures were stabilized, each passing 10 runs. Full mcpclient and targeted Windows tests passed. Historical acceptance scope is recorded in upstream-personal-use-closure.md. No production deployment was performed.

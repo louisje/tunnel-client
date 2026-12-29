@@ -50,3 +50,13 @@ This folder contains customer-facing operator docs and contributor docs for
 - **Response timeout warning**: [`response-timeout-warning.md`](response-timeout-warning.md)
 - **Wire protocol and OpenAPI contract**: [`protocol.md`](protocol.md), [`openapi.json`](openapi.json)
 - **Roadmap / design notes**: [`roadmap.md`](roadmap.md)
+
+## Fork historical designs and closure records
+
+- [Upstream personal-use closure](upstream-personal-use-closure.md)
+- [Upstream synchronization](upstream-sync-2026-12-28.md)
+- [Personal-use acceptance](personal-production.md)
+- [Abandoned Protected Runtime design](protected-runtime.md)
+- [Release signing design](release-signing-trust-design.md)
+- [Codex capability probe design](codex-capability-probe-isolation.md)
+- [Codex startup isolation](codex-status-startup-isolation.md)
