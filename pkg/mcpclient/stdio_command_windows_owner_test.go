@@ -39,7 +39,10 @@ func TestStdioWindowsJobOwnerReapsDescendantAndRestartsAfterParentExit(t *testin
 		"state=\"$1\"",
 		"if [[ ! -e \"${state}.first\" ]]; then",
 		"  sleep 60 &",
-		"  printf '%s\\n' \"$!\" > \"${state}.descendant\"",
+		"  child=$!",
+		"  while [[ ! -r /proc/$child/winpid ]]; do :; done",
+		"  cat /proc/$child/winpid > \"${state}.descendant\"",
+		"  while [[ ! -e \"${state}.release\" ]]; do sleep 0.01; done",
 		"  printf 'first-parent-ready\\n'",
 		"  printf 'first-parent-stderr\\n' >&2",
 		"  printf 'first\\n' > \"${state}.first\"",
@@ -69,23 +72,33 @@ func TestStdioWindowsJobOwnerReapsDescendantAndRestartsAfterParentExit(t *testin
 	oldOwner := firstOwner.owner
 	require.NotNil(t, oldOwner)
 
+	require.Eventually(t, func() bool {
+		b, e := os.ReadFile(state + ".descendant")
+		return e == nil && strings.TrimSpace(string(b)) != ""
+	}, 5*time.Second, 10*time.Millisecond)
+	pidBytes, err := os.ReadFile(state + ".descendant")
+	require.NoError(t, err)
+	descendantPID, err := strconv.ParseUint(strings.TrimSpace(string(pidBytes)), 10, 32)
+	require.NoError(t, err)
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(descendantPID))
+	require.NoError(t, err)
+	defer windows.CloseHandle(h)
+	require.NoError(t, os.WriteFile(state+".release", nil, 0600))
 	select {
 	case generation := <-lost:
 		require.Equal(t, uint64(2), generation)
 	case <-time.After(10 * time.Second):
 		t.Fatal("first Bash parent did not exit and enter recovery")
 	}
-	pidBytes, err := os.ReadFile(state + ".descendant")
-	require.NoError(t, err)
-	descendantPID, err := strconv.ParseUint(strings.TrimSpace(string(pidBytes)), 10, 32)
-	require.NoError(t, err)
 
 	second := expectStartedStdioChild(t, started)
 	require.Equal(t, uint64(3), second.generation)
 	require.NotEqual(t, first.pid, second.pid)
 	require.Equal(t, second.pid, transport.StdioRuntimeInfo().PID)
 	require.NoError(t, oldOwner.Close())
-	require.NoError(t, waitWindowsPIDExited(uint32(descendantPID), 3*time.Second))
+	status, err := windows.WaitForSingleObject(h, 3000)
+	require.NoError(t, err)
+	require.Equal(t, uint32(windows.WAIT_OBJECT_0), status)
 	require.NoError(t, stop())
 }
 
