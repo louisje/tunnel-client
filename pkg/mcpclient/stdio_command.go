@@ -80,6 +80,7 @@ type stdioGenerationConnection struct {
 	mcp.Connection
 	generation uint64
 	mode       string
+	owner      *stdioCommandTransport
 }
 
 func (c *stdioGenerationConnection) Write(ctx context.Context, msg jsonrpc.Message) error {
@@ -199,7 +200,7 @@ func (t *stdioCommandTransport) connectOwned(ctx context.Context, owner *multipl
 	if owner != nil {
 		mode = "multiplexed"
 	}
-	return &stdioGenerationConnection{Connection: conn, generation: generation, mode: mode}, nil
+	return &stdioGenerationConnection{Connection: conn, generation: generation, mode: mode, owner: t}, nil
 }
 
 func (t *stdioCommandTransport) Generation() uint64 {
