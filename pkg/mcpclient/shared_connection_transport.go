@@ -130,6 +130,10 @@ func (t *sharedConnectionTransport) Connect(ctx context.Context) (mcp.Connection
 	if versioned, ok := conn.(interface{ physicalGeneration() (uint64, bool) }); ok {
 		sharedConn.generation, sharedConn.generationKnown = versioned.physicalGeneration()
 	}
+	// Only the real serialized stdio provider owns a persistent reader.
+	if _, realStdio := conn.(*stdioGenerationConnection); t.preserveOnContextCancellation && realStdio && sharedConn.generationKnown {
+		sharedConn.base = newSerializedPersistentReader(conn)
+	}
 	t.conn = sharedConn
 	captureSharedGeneration(ctx, sharedConn)
 	t.mu.Unlock()
