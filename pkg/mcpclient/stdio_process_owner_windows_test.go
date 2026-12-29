@@ -28,6 +28,11 @@ func TestOwnerFixtureProcess(t *testing.T) {
 	case "descendant":
 		fmt.Fprintln(os.Stdout, "DESCENDANT_READY")
 		fmt.Fprintln(os.Stderr, "DESCENDANT_STDERR_READY")
+		if path := os.Getenv("PP2B_READY"); path != "" {
+			if err := os.WriteFile(path, []byte("ready"), 0600); err != nil {
+				os.Exit(86)
+			}
+		}
 		for {
 			time.Sleep(time.Second)
 		}
@@ -39,6 +44,16 @@ func TestOwnerFixtureProcess(t *testing.T) {
 			os.Exit(81)
 		}
 		fmt.Fprintf(os.Stdout, "DESCENDANT_PID=%d\n", child.Process.Pid)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(os.Getenv("PP2B_READY")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				os.Exit(87)
+			}
+			time.Sleep(time.Millisecond)
+		}
 		return
 	case "input":
 		data, err := io.ReadAll(os.Stdin)
@@ -182,7 +197,7 @@ func TestOwnerPreservesNormalExit125And130(t *testing.T) {
 
 func TestOwnerCancelAfterDirectParentExitReapsDescendantAndDrainsBothPipes(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestOwnerFixtureProcess$")
-	cmd.Env = fixtureEnv("parent", nil)
+	cmd.Env = fixtureEnv("parent", map[string]string{"PP2B_READY": filepath.Join(t.TempDir(), "ready")})
 	p, err := startWindowsJobProcessForTest(cmd)
 	if err != nil {
 		t.Fatal(err)

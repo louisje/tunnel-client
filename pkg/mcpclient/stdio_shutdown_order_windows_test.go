@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -136,7 +137,9 @@ func TestWindowsPipeFailureChild(t *testing.T) {
 	if err := os.WriteFile(os.Args[3], []byte("ready"), 0o600); err != nil {
 		os.Exit(3)
 	}
-	select {}
+	for {
+		time.Sleep(time.Second)
+	}
 }
 
 func awaitOwnedMarker(t *testing.T, path string) {
@@ -280,6 +283,21 @@ func TestMultiplexedFxStopDeadlineRetainsCleanupOwner(t *testing.T) {
 	waitDone := child.waitDone
 	child.mu.Unlock()
 
+	// Hold recovery ownership until the stop deadline has been observed.
+	recoveryBarrier := make(chan struct{})
+	child.mu.Lock()
+	child.recoveryDone = recoveryBarrier
+	child.mu.Unlock()
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			child.mu.Lock()
+			child.recoveryDone = nil
+			child.mu.Unlock()
+			close(recoveryBarrier)
+		})
+	}
+	defer release()
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	err = lifecycle.hooks[1].OnStop(stopCtx)
 	stopCancel()
@@ -289,6 +307,7 @@ func TestMultiplexedFxStopDeadlineRetainsCleanupOwner(t *testing.T) {
 	factory.mu.Unlock()
 	require.NotNil(t, cleanupDone, "deadline path must retain a tracked cleanup owner")
 
+	release()
 	childStopCtx, childStopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer childStopCancel()
 	_ = lifecycle.hooks[0].OnStop(childStopCtx)
